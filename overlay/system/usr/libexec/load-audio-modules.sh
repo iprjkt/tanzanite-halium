@@ -9,6 +9,28 @@ for i in $(seq 1 50); do
     sleep 0.2
 done
 
+# Wire /usr/lib/modules/$(uname -r) to vendor_dlkm + shipped extra modules and
+# generate modules.dep on first boot or after a kernel version bump.
+KVER="$(uname -r)"
+MODDIR="/usr/lib/modules/$KVER"
+mkdir -p "$MODDIR" 2>/dev/null || true
+if [ -d /android/vendor_dlkm/lib/modules ] && [ ! -e "$MODDIR/vendor_dlkm" ]; then
+    ln -sf /android/vendor_dlkm/lib/modules "$MODDIR/vendor_dlkm" 2>/dev/null || true
+fi
+if [ -d /android/vendor/lib/modules ] && [ ! -e "$MODDIR/vendor" ]; then
+    ln -sf /android/vendor/lib/modules "$MODDIR/vendor" 2>/dev/null || true
+fi
+if [ ! -e "$MODDIR/updates" ] && [ ! -d "$MODDIR/kernel" ] && [ -d /usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel ]; then
+    ln -sf /usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel "$MODDIR/updates" 2>/dev/null || true
+fi
+if [ ! -s "$MODDIR/modules.dep" ] || ! grep -q "vendor_dlkm/" "$MODDIR/modules.dep" 2>/dev/null; then
+    /usr/sbin/depmod -a "$KVER" 2>/dev/null || true
+fi
+
+# Step 0: Load Bluetooth VHCI/BNEP extra modules (systemd-modules-load runs before vendor_dlkm)
+/usr/sbin/modprobe hci_vhci 2>/dev/null || true
+/usr/sbin/modprobe bnep 2>/dev/null || true
+
 # Step 1: Load SSPM platform driver first
 /usr/sbin/modprobe sspm_v3 2>/dev/null || true
 sleep 0.2

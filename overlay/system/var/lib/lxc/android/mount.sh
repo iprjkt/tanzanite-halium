@@ -72,10 +72,20 @@ if [ -w "${LXC_ROOTFS_MOUNT}" ] && [ ! -e "${LXC_ROOTFS_MOUNT}/socket" ]; then
 fi
 
 # Bind-mount patched ccci_md_all.ko over vendor_dlkm
-if [ -f /usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel/ccci_md_all.ko ]; then
-    mount --bind /usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel/ccci_md_all.ko /android/vendor_dlkm/lib/modules/ccci_md_all.ko 2>/dev/null || true
+CCCI_KO=""
+for cand in \
+    "/usr/lib/modules/$(uname -r)/updates/ccci_md_all.ko" \
+    "/usr/lib/modules/$(uname -r)/kernel/ccci_md_all.ko" \
+    "/usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel/ccci_md_all.ko"; do
+    if [ -f "$cand" ]; then
+        CCCI_KO="$cand"
+        break
+    fi
+done
+if [ -n "$CCCI_KO" ]; then
+    mount --bind "$CCCI_KO" /android/vendor_dlkm/lib/modules/ccci_md_all.ko 2>/dev/null || true
     if [ -n "${LXC_ROOTFS_MOUNT}" ] && [ -f "${LXC_ROOTFS_MOUNT}/vendor_dlkm/lib/modules/ccci_md_all.ko" ]; then
-        mount --bind /usr/lib/modules/5.10.269-EvernightKernel-1.1/kernel/ccci_md_all.ko "${LXC_ROOTFS_MOUNT}/vendor_dlkm/lib/modules/ccci_md_all.ko" 2>/dev/null || true
+        mount --bind "$CCCI_KO" "${LXC_ROOTFS_MOUNT}/vendor_dlkm/lib/modules/ccci_md_all.ko" 2>/dev/null || true
     fi
 fi
 

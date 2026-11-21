@@ -37,6 +37,6 @@ export WAYLAND_DISPLAY=wayland-syscomp
 
 exec lomiri-system-compositor \
     $LSC_FLAGS \
-    --console-provider=none \
+    --console-provider=vt \
     --spinner=/usr/bin/lomiri-system-compositor-spinner \
     "$@"
