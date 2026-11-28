@@ -1,18 +1,20 @@
-# Chromium uses native ANGLE/GLES and conflicts with gl4es desktop GLX wrapper.
+# Chromium uses native ANGLE/GLES via libhybris Mali-G57 MC2 and conflicts with
+# gl4es desktop GLX wrapper.
 if [ -n "${LD_LIBRARY_PATH:-}" ]; then
     LD_LIBRARY_PATH="$(printf '%s' "$LD_LIBRARY_PATH" | tr ':' '\n' | grep -vx '/usr/local/lib/gl4es' | paste -sd ':' -)"
-    if [ -n "$LD_LIBRARY_PATH" ]; then
-        export LD_LIBRARY_PATH
-    else
-        unset LD_LIBRARY_PATH
-    fi
 fi
 
-# Use native Wayland + libhybris ANGLE GLES + Wayland OSK when authorized by
-# lomiri-app-launch; fall back to X11 (Xwayland) when launched from a shell.
-if [ "${APP_ID:-}" = "chromium" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+# Bridge Chromium ANGLE OpenGL ES to libhybris Mali-G57 MC2 with hardware
+# compositing (X11/Xwayland + XShm NEON present shim).
+if [ -r /usr/local/lib/chromium-egl/libEGL.so.1 ] && [ -r /usr/share/glvnd/egl_vendor.d/10_libhybris.json ]; then
+    export LD_LIBRARY_PATH="/usr/local/lib/chromium-egl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export EGL_PLATFORM=null
+    export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_libhybris.json
+    export DISPLAY="${DISPLAY:-:0}"
+    export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=x11 --use-gl=angle --use-angle=gles-egl --disable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,SkiaGraphite --ignore-gpu-blocklist --enable-gpu-rasterization --enable-accelerated-2d-canvas"
+elif [ "${APP_ID:-}" = "chromium" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
     export EGL_PLATFORM=wayland
-    export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --use-gl=angle --use-angle=gles-egl --ignore-gpu-blocklist --enable-wayland-ime"
+    export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --use-gl=angle --use-angle=gles-egl --disable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE,SkiaGraphite --ignore-gpu-blocklist --enable-wayland-ime"
 elif [ -n "${DISPLAY:-}" ]; then
     export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=x11"
 fi
