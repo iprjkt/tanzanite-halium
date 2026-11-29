@@ -45,14 +45,14 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosys
 | :--- | :--- | :--- |
 | **Display / Touchscreen** | Working | Full resolution, multi-touch responsive |
 | **Lomiri UI / Compositor** | Working | Native Wayland via `lomiri-system-compositor` |
-| **GPU Acceleration** | Working | Mali-G57 MC2 via libhybris / Android 12 Gralloc & EGL |
+| **GPU Acceleration** | Working | Mali-G57 MC2 via libhybris (EGL/GLES, 60fps Chromium shim, hardware Vulkan 1.1 ICD) |
 | **Battery & Power Management** | Working | Accurate fuelgauge reporting via UPower BMS filter shim |
 | **Audio (Speaker / Playback)** | Working | Pinned 48kHz native rate, SiA81xx smartPA & Aurisys DSP hotfix unblocking speaker playback |
 | **Audio (Microphone / Input)** | Working | Primary mic routed through Droid source |
 | **Haptics / Vibration** | Working | `regulator-vibrator` via timed_output udev rule |
 | **Flashlight / Torch** | Working | `tanzanite-flashlight-bridge` daemon + MTK flashlight drivers |
 | **Screen Rotation / Sensors** | Working | Accelerometer & Orientation via HIDL 2.0 sensorfw |
-| **Cellular / 4G LTE Data** | Working | Dual SIM slots detected via ofono-sailfish & MTK IRadio@1.2 |
+| **Cellular / 4G LTE Data** | Working | Dual SIM slots detected via ofono-sailfish & MTK IRadio@1.4 |
 | **WiFi & Bluetooth** | Working | Managed by ConnMan & Bluez / Bluebinder (`hci_vhci`, `bnep`, MT6789 page 2 mask) |
 | **USB File Transfer (MTP)** | Working | FunctionFS MTP responder (`umtprd`) & `usb-moded` extcon tracking |
 | **Camera** | In Progress | ISP & AF kernel modules restored; Halium 12 HAL binding in progress |
@@ -94,36 +94,35 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosys
 
 ## Installation and Flashing Guide
 
-Detailed step-by-step flashing guides are available in the documentation:
-- [English Flashing Guide](docs/FLASHING_GUIDE_en.md)
+Simple step-by-step guides:
 - [Panduan Flashing (Bahasa Indonesia)](docs/FLASHING_GUIDE_id.md)
+- [English Flashing Guide](docs/FLASHING_GUIDE_en.md)
 
-Installation workflow overview:
-1. **Format Userdata to ext4**: Format the `/data` partition to unencrypted `ext4` via the recovery menu or by flashing `Format-Data-Ext4-Tanzanite.zip`, then reboot recovery.
-2. **Set Active Slot to Slot A**: Verify that the recovery is active on Slot A.
-3. **Flash `tanzanite-halium.zip`**: Install the zip through recovery to patch vendor fstab, disable AVB, extract the Ubuntu Touch rootfs to `/data/ubuntu`, and install the Halium kernel.
-4. **Reboot System**: Boot into the Ubuntu Touch Focal user interface.
-5. **Dual-Boot Switching**:
-   - From Ubuntu Touch to Android: Run `sudo boot-to-android` in the terminal.
-   - From Android to Ubuntu Touch: Open the **Tanzanite Switcher** app and tap *Switch to Ubuntu Touch*.
+Quick overview (clean flash):
+1. Boot into OrangeFox/TWRP and make sure **Slot A** is active.
+2. Flash `Format-Data-Ext4-Tanzanite.zip`, then **Reboot > Recovery**.
+3. Flash `tanzanite-ut24.04-halium12-*.zip`, then **Reboot System** into Ubuntu Touch 24.04 (Noble).
+4. **Switch OS anytime**:
+   - Ubuntu Touch -> Android: run `sudo boot-to-android` in Terminal.
+   - Android -> Ubuntu Touch: open **Tanzanite Switcher** and tap *Switch to Ubuntu Touch*.
 
 ---
 
 ## Repository Layout
 
-- [`deviceinfo`](file:///home/fxxyz73/tanzanite-halium/deviceinfo): Halium 12 device configuration for Redmi Note 14 4G.
-- [`switcher-app/`](file:///home/fxxyz73/tanzanite-halium/switcher-app): Android dual-boot switcher app (Jetpack Compose + Miuix).
-- [`flashable_zips/`](file:///home/fxxyz73/tanzanite-halium/flashable_zips): Template scripts and binaries for the recovery installer.
-- [`overlay/`](file:///home/fxxyz73/tanzanite-halium/overlay): Ubuntu Touch rootfs overlay files (drivers, audio, graphics, udev rules).
-- [`ramdisk-overlay/`](file:///home/fxxyz73/tanzanite-halium/ramdisk-overlay): Boot ramdisk modifications.
-- [`vendor-ramdisk-overlay/`](file:///home/fxxyz73/tanzanite-halium/vendor-ramdisk-overlay): Prebuilt MediaTek vendor kernel modules (387 modules including `vendor_dlkm`).
-- [`scripts/`](file:///home/fxxyz73/tanzanite-halium/scripts): Tooling and hardware consistency checkers (`check_modules.sh`, `check_device_config.sh`, etc.).
-- [`docs/`](file:///home/fxxyz73/tanzanite-halium/docs): Technical documentation and troubleshooting guides:
-  - [`BOOTLOADER_AVB_LK.md`](file:///home/fxxyz73/tanzanite-halium/docs/BOOTLOADER_AVB_LK.md): Technical analysis of MT6789 boot security and Preloader Engineering + disabled AVB architecture.
-  - [`MODULE_AUDIT.md`](file:///home/fxxyz73/tanzanite-halium/docs/MODULE_AUDIT.md): Technical audit of vendor kernel modules, GKI `vendor_dlkm`, and peripheral subsystems.
-  - [`FLASHING_GUIDE_en.md`](file:///home/fxxyz73/tanzanite-halium/docs/FLASHING_GUIDE_en.md): Complete flashing and dual-boot installation guide (English).
-  - [`FLASHING_GUIDE_id.md`](file:///home/fxxyz73/tanzanite-halium/docs/FLASHING_GUIDE_id.md): Complete flashing and dual-boot installation guide (Bahasa Indonesia).
-  - [`TROUBLESHOOTING_SDCARD_APT.md`](file:///home/fxxyz73/tanzanite-halium/docs/TROUBLESHOOTING_SDCARD_APT.md): Resolution guide for HyperOS storage permissions and Ubuntu Touch `apt` sandbox.
+- [`deviceinfo`](deviceinfo): Halium 12 device configuration for Redmi Note 14 4G.
+- [`switcher-app/`](switcher-app): Android dual-boot switcher app (Jetpack Compose + Miuix).
+- [`flashable_zips/`](flashable_zips): Template scripts and binaries for the recovery installer.
+- [`overlay/`](overlay): Ubuntu Touch rootfs overlay files (drivers, audio, graphics, Vulkan ICD, udev rules).
+- [`ramdisk-overlay/`](ramdisk-overlay): Boot ramdisk modifications.
+- [`vendor-ramdisk-overlay/`](vendor-ramdisk-overlay): Prebuilt MediaTek vendor kernel modules (387 modules including `vendor_dlkm`).
+- [`scripts/`](scripts): Tooling and hardware consistency checkers (`check_modules.sh`, `check_device_config.sh`, etc.).
+- [`docs/`](docs): Technical documentation and troubleshooting guides:
+  - [`BOOTLOADER_AVB_LK.md`](docs/BOOTLOADER_AVB_LK.md): Technical analysis of MT6789 boot security and Preloader Engineering + disabled AVB architecture.
+  - [`MODULE_AUDIT.md`](docs/MODULE_AUDIT.md): Technical audit of vendor kernel modules, GKI `vendor_dlkm`, and peripheral subsystems.
+  - [`FLASHING_GUIDE_en.md`](docs/FLASHING_GUIDE_en.md): Beginner-friendly flashing and dual-boot guide (English).
+  - [`FLASHING_GUIDE_id.md`](docs/FLASHING_GUIDE_id.md): Panduan flashing dan dual-boot singkat (Bahasa Indonesia).
+  - [`TROUBLESHOOTING_SDCARD_APT.md`](docs/TROUBLESHOOTING_SDCARD_APT.md): Resolution guide for HyperOS storage permissions and Ubuntu Touch `apt` sandbox.
 
 ---
 
