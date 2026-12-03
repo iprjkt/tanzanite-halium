@@ -9,6 +9,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 Artifacts are named `tanzanite-ut<UT>-halium<H>-v<version>-<date>-<commit>.zip`. Only the newest
 artifact is linked from the README; older ones remain under their release tags.
 
+## [2.0.0] - 2026-12-03
+
+Major upgrade to **Ubuntu Touch 24.04 (Noble)** with **EvernightKernel-2.0-Unified** and an embedded
+classic PC **GNU GRUB 2** framebuffer dual-boot menu for zero-reboot switching between Ubuntu Touch,
+HyperOS (with built-in ReSukiSU + SUSFS v2.3.0 root), and OrangeFox Recovery.
+
+### Added
+
+- **Classic PC GNU GRUB 2 dual-boot menu (`tools/bootmenu/`)**: Standalone ~58 KB static aarch64
+  stage-1 `/init` with monochrome VGA `/dev/fb0` UI, `finit_module` loader (including
+  `clk-mt6789-bus.ko` for Vol+/Power via `mtk-pmic-keys`), streaming `xz-embedded` + `ARM64 BCJ`
+  + `cpio` extractor, and a 2.4 KB minimal `libm-2.24.so` keeping the LZ4 ramdisk at ~3.22 MB
+  (under MTK LK's 64 MB combined initrd ceiling with OrangeFox `vendor_boot`).
+- **Unified Kernel (`5.10.269-EvernightKernel-2.0-Unified`)**: Built-in non-LKM ReSukiSU + SUSFS
+  v2.3.0 (SELinux Enforcing) alongside Halium AppArmor, `simplefb`, `VT`, and `BT_HCIVHCI`/`BNEP`,
+  with the KSU safe mode Vol- threshold raised to 10 presses so GRUB navigation does not trigger
+  safe mode.
+- **Hardware Mali-G57 Vulkan 1.1 ICD bridge (`tools/vulkan-hybris/`)** and **60fps Chromium
+  ANGLE/GLES async BGRA PBO shim (`tools/chromium-egl/`)** plus `gl4es` OpenGL/EGL acceleration.
+- **DSU compatibility (`userdata_wrap`)** for unencrypted ext4 userdata.
+
+### Fixed
+
+- Upgraded base rootfs to Ubuntu Touch 24.04 Noble (`ut24.04`) and updated beginner flashing guides.
+- Fixed cellular signal and data indicator icons (oFono IRadio 1.4).
+- Fixed screen brightness delay (removed invalid LED sysfs path, ordered `repowerd` after `sensorfwd`).
+- Fixed `Format-Data-Ext4-Tanzanite.zip` on 256 GB+ storage and internal-storage flashes.
+- Fixed Xwayland right-side touch/mouse dead zone in landscape mode and MediaTek `fuelgauged` SOC reporting.
+- Fixed fresh-install Mir compositor crash, OSK (`maliit-server`) Wayland crash, and Aurisys SmartPA audio pipeline.
+
+---
+
 ## [1.1.1] — 2026-10-30
 
 Hotfix from the first on-device test of 1.1.0. Torch and vibration verified working; audio did
