@@ -2,7 +2,7 @@
 
 > **Bahasa lain**: [English](FLASHING_GUIDE_en.md)
 
-Panduan singkat untuk memasang **Ubuntu Touch 24.04 (Noble)** dual-boot bareng **HyperOS / Android** di Redmi Note 14 4G (`tanzanite`).
+Panduan singkat untuk memasang **Ubuntu Touch 24.04 (Noble)** dual-boot bareng **HyperOS / Android** dengan menu boot **GNU GRUB 2** bawaan di Redmi Note 14 4G (`tanzanite`).
 
 > [!CAUTION]
 > **WAJIB CEK VERSI KERNEL DULU (RISIKO MATOT / HARDBRICK)!**
@@ -19,12 +19,12 @@ Panduan singkat untuk memasang **Ubuntu Touch 24.04 (Noble)** dual-boot bareng *
 **Syarat HP:**
 - Redmi Note 14 4G (`tanzanite`), bootloader sudah unlock (UBL).
 - Sudah terpasang **OrangeFox Recovery** (atau TWRP).
-- (Opsional, buat balik dari Android ke Ubuntu Touch) Root **KernelSU** atau **Magisk** di HyperOS.
 
-**3 File yang Diunduh** (simpan di **MicroSD / Flashdisk OTG**, atau siapkan di PC):
+**2 File yang Diunduh** dari [GitHub Releases](https://github.com/iprjkt/tanzanite-halium/releases/latest) (simpan di **MicroSD / Flashdisk OTG**, atau siapkan di PC):
 1. `Format-Data-Ext4-Tanzanite.zip` - untuk format memori internal ke ext4.
-2. `tanzanite-ut24.04-halium12-*.zip` - file installer utama Ubuntu Touch.
-3. `TanzaniteSwitcher-v1.0.0.apk` - aplikasi Android untuk pindah OS sekali klik.
+2. `tanzanite-ut24.04-halium12-v2.0.0-*.zip` - file installer utama Ubuntu Touch (sudah termasuk kernel `EvernightKernel-2.0-Unified` + menu dual-boot GNU GRUB 2).
+
+*(Opsional: unduh juga `Tanzanite-HyperOS-SDCard-Fix-KSU.zip` jika butuh perbaikan akses galeri / `/sdcard` di HyperOS. Aplikasi `TanzaniteSwitcher.apk` **sudah tidak diperlukan** karena perpindahan OS sekarang langsung lewat menu boot GNU GRUB 2.)*
 
 ---
 
@@ -46,44 +46,46 @@ Panduan singkat untuk memasang **Ubuntu Touch 24.04 (Noble)** dual-boot bareng *
 4. **Flash Installer Ubuntu Touch**
    - Kalau file belum ada di HP, kirim dari PC lewat kabel USB:
      ```bash
-     adb push tanzanite-ut24.04-halium12-*.zip /sdcard/
+     adb push tanzanite-ut24.04-halium12-v2.0.0-*.zip /sdcard/
      ```
      *(Atau langsung pilih dari MicroSD / OTG di menu Recovery).*
-   - Pilih file `tanzanite-ut24.04-halium12-*.zip` -> geser untuk flash.
+   - Pilih file `tanzanite-ut24.04-halium12-v2.0.0-*.zip` -> geser untuk flash.
    - Tunggu proses selesai (sekitar 2-3 menit). Kalau muncul pilihan di layar recovery, ikuti petunjuk tombol Volume yang tampil.
 
 5. **Reboot & Setup Awal**
    - Setelah muncul tulisan selesai (`Patching completed successfully!`), pilih **Reboot System**.
-   - HP akan masuk ke Ubuntu Touch. Selesaikan setup awal (bahasa, Wi-Fi, PIN/password).
-   - Username default: `phablet`.
+   - Menu **GNU GRUB 2** akan tampil dengan hitungan mundur 5 detik lalu otomatis masuk ke **Ubuntu Touch 24.04 (Noble)**.
+   - Selesaikan setup awal (bahasa, Wi-Fi, PIN/password). Username default: `phablet`.
 
 ---
 
 ## Cara Update (Tanpa Hapus Data)
 
 Sudah terpasang Ubuntu Touch dan mau update ke build terbaru?
-1. Masuk Recovery (**Power + Volume Atas**).
+1. Masuk Recovery (**Power + Volume Atas**, atau pilih **OrangeFox Recovery** langsung dari menu GRUB).
 2. Langsung flash `tanzanite-ut24.04-halium12-*.zip` versi baru (**JANGAN** flash `Format-Data-Ext4`).
 3. Pilih **Reboot System**. Semua data dan aplikasi tetap aman.
 
 ---
 
-## Cara Pindah-Pindah OS (Dual-Boot)
+## Cara Pindah-Pindah OS (Menu Boot GNU GRUB 2)
 
-- **Dari Ubuntu Touch ke Android (HyperOS):**
-  Buka aplikasi **Terminal**, ketik lalu Enter:
-  ```bash
-  sudo boot-to-android
-  ```
-- **Dari Android (HyperOS) ke Ubuntu Touch:**
-  Install & buka [TanzaniteSwitcher-v1.0.0.apk](../TanzaniteSwitcher-v1.0.0.apk) -> izinkan root -> tekan **Switch to Ubuntu Touch**.
+Tidak perlu aplikasi switcher atau perintah terminal lagi. Cukup **reboot** HP, maka menu **GNU GRUB 2** hitam-putih akan muncul otomatis saat booting:
+
+- **Volume Atas / Volume Bawah**: Pindah pilihan (otomatis menghentikan hitungan mundur 5 detik).
+- **Power**: Langsung boot ke pilihan yang disorot:
+  - `Ubuntu Touch 24.04 (Noble)` (default auto-boot)
+  - `Android (HyperOS)` (sudah termasuk root **ReSukiSU + SUSFS v2.3.0** built-in, tanpa LKM)
+  - `OrangeFox Recovery`
+  - `Reboot to Fastboot`
+  - `System shutdown`
 
 ---
 
 ## Masalah Umum
 
 - **Galeri / penyimpanan internal tidak kebaca di HyperOS:**
-  Pasang modul `Tanzanite-HyperOS-SDCard-Fix-KSU.zip` lewat aplikasi **KernelSU / Magisk** (atau flash lewat OrangeFox), lalu reboot.
+  Install aplikasi manager **ReSukiSU** di HyperOS (root sudah tertanam langsung di kernel), lalu pasang modul `Tanzanite-HyperOS-SDCard-Fix-KSU.zip` di dalam ReSukiSU dan reboot.
 - **Detail teknis lanjutan:** Lihat [TROUBLESHOOTING_SDCARD_APT.md](TROUBLESHOOTING_SDCARD_APT.md) dan [BOOTLOADER.md](BOOTLOADER.md).
 
 ---

@@ -20,7 +20,9 @@
                T O U C H                      
 ```
 
-Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosystem for Redmi Note 14 4G (`tanzanite`).
+Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port with a classic PC **GNU GRUB 2** boot menu for Redmi Note 14 4G (`tanzanite`).
+
+- **Latest Release (v2.0.0)**: [GitHub Releases](https://github.com/iprjkt/tanzanite-halium/releases/latest)
 
 ---
 
@@ -34,8 +36,8 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosys
 | **Architecture** | `arm64-v8a` (64-bit) |
 | **Halium Version** | `12` |
 | **Target OS** | Ubuntu Touch Noble (24.04 LTS) |
-| **Kernel Source** | [iprjkt/evernight-gki](https://github.com/iprjkt/evernight-gki) (GKI Linux 5.10 baseline) |
-| **Dual-Boot Mode** | Slot A partition swap with stock HyperOS fallback on Slot B |
+| **Kernel Source** | [iprjkt/evernight-gki](https://github.com/iprjkt/evernight-gki) (`EvernightKernel-2.0-Unified`, GKI Linux 5.10 + built-in ReSukiSU & SUSFS v2.3.0) |
+| **Dual-Boot Mode** | Embedded GNU GRUB 2 framebuffer boot menu on Slot A (0-reboot switch between Ubuntu Touch, HyperOS, and OrangeFox) |
 
 ---
 
@@ -46,7 +48,7 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosys
 | **Display / Touchscreen** | Working | Full resolution, multi-touch responsive |
 | **Lomiri UI / Compositor** | Working | Native Wayland via `lomiri-system-compositor` |
 | **GPU Acceleration** | Working | Mali-G57 MC2 via libhybris (EGL/GLES, 60fps Chromium shim, hardware Vulkan 1.1 ICD) |
-| **Battery & Power Management** | Working | Accurate fuelgauge reporting via UPower BMS filter shim |
+| **Battery & Power Management** | Working | Accurate fuelgauge reporting via UPower BMS filter shim & MTK `fuelgauged` |
 | **Audio (Speaker / Playback)** | Working | Pinned 48kHz native rate, SiA81xx smartPA & Aurisys DSP hotfix unblocking speaker playback |
 | **Audio (Microphone / Input)** | Working | Primary mic routed through Droid source |
 | **Haptics / Vibration** | Working | `regulator-vibrator` via timed_output udev rule |
@@ -61,34 +63,30 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port and switcher ecosys
 
 ## Features and Components
 
-1. **Dual-Boot Architecture**:
-   - Primary installation operates on active Slot A without modifying Slot B.
-   - Slot B remains intact as a clean stock HyperOS fallback slot.
-   - Automatically handles stock boot image backup (`boot_stock.img`) in `/sdcard/.backup` while preserving `vendor_boot` (custom recovery) and stock `dtbo`.
+1. **Classic PC GNU GRUB 2 Dual-Boot Menu (`tools/bootmenu/`)**:
+   - Monochrome VGA framebuffer boot menu embedded directly in stage-1 `/init` (~3.22 MB LZ4 ramdisk, safely under MTK LK's 64 MB combined initrd budget with OrangeFox `vendor_boot`).
+   - Zero-reboot switching between **Ubuntu Touch 24.04 (Noble)**, **Android (HyperOS)**, and **OrangeFox Recovery**, plus **Reboot to Fastboot** and **System shutdown**.
+   - Navigate with **Volume Up / Volume Down** and confirm with **Power** (5-second auto-boot countdown to Ubuntu Touch).
+   - No switcher APK or partition-swapping root scripts needed anymore.
 
-2. **Tanzanite Switcher App (`switcher-app`)**:
-   - Android application built with Jetpack Compose & Miuix KMP.
-   - One-tap switching between Android (HyperOS) and Ubuntu Touch.
-   - Adaptive launcher icon fitted for HyperOS squircle geometry.
-   - Device and partition status dashboard with execution log.
-   - About screen with Ubuntu branding and community links.
+2. **EvernightKernel-2.0-Unified**:
+   - Single unified Linux `5.10.269` GKI kernel serving both Ubuntu Touch (AppArmor, `simplefb`, `VT`, `BT_HCIVHCI`/`BNEP`) and HyperOS (SELinux Enforcing, built-in non-LKM **ReSukiSU** + **SUSFS v2.3.0**).
+   - KSU Safe Mode Vol- threshold raised to 10 presses so browsing the GRUB menu never triggers Safe Mode.
 
 3. **Flashable Recovery Installer**:
-   - Standalone TWRP/OrangeFox recovery flashable zip (`tanzanite-halium.zip`) with dynamic A/B slot detection.
+   - Standalone OrangeFox/TWRP flashable zip (`tanzanite-ut24.04-halium12-*.zip`) with dynamic A/B slot detection.
    - Strict kernel baseline validation enforcing Linux 5.10.xxx (aborts on Linux 6.12.xxx to prevent device hardbrick).
    - Direct Update mode automatically preserves existing `/data/ubuntu` rootfs, user data, and personal apps while upgrading the kernel, preloader, and device system overlay without wiping.
-   - Automatic vendor fstab patching for unencrypted ext4 userdata.
-   - Full AVB verification handling (`vbmeta`, `vbmeta_system`, `vbmeta_vendor`).
-   - Integrated Preloader Engineering flashing with interactive skip detection (preserves stock `lk`, `dtbo`, and `vendor_boot`).
-   - Terminal status display with creator and support links.
+   - Automatic vendor fstab patching for unencrypted ext4 userdata + `userdata_wrap` for DSU compatibility.
+   - Full AVB verification handling (`vbmeta`, `vbmeta_system`, `vbmeta_vendor`) while preserving OrangeFox in `vendor_boot` and stock `dtbo`.
 
 > [!CAUTION]
 > **Kernel Version Compatibility (Hardbrick Warning)**:
 > Tanzanite Halium ONLY supports the Linux 5.10.xxx kernel baseline. If your device is running newer firmware with Linux 6.12.xxx, flashing this port WILL permanently hardbrick the device due to incompatible preloader and vendor hardware drivers. You must downgrade to Android 12-14 stock firmware (kernel 5.10.xxx) before flashing.
 
 4. **Rootfs & Subdir Dual-Boot**:
-   - Boots Ubuntu Touch rootfs from `/data/ubuntu` on the userdata partition.
-   - Pre-configured fixes for HyperOS `/sdcard` storage permissions and Ubuntu Touch `apt` sandbox compatibility.
+   - Boots Ubuntu Touch rootfs from `/data/ubuntu` on the userdata partition alongside HyperOS.
+   - Pre-configured fixes for HyperOS `/sdcard` storage permissions (via optional KSU module) and Ubuntu Touch `apt` sandbox compatibility.
 
 ---
 
@@ -99,24 +97,24 @@ Simple step-by-step guides:
 - [English Flashing Guide](docs/FLASHING_GUIDE_en.md)
 
 Quick overview (clean flash):
-1. Boot into OrangeFox/TWRP and make sure **Slot A** is active.
-2. Flash `Format-Data-Ext4-Tanzanite.zip`, then **Reboot > Recovery**.
-3. Flash `tanzanite-ut24.04-halium12-*.zip`, then **Reboot System** into Ubuntu Touch 24.04 (Noble).
-4. **Switch OS anytime**:
-   - Ubuntu Touch -> Android: run `sudo boot-to-android` in Terminal.
-   - Android -> Ubuntu Touch: open **Tanzanite Switcher** and tap *Switch to Ubuntu Touch*.
+1. Download the release files from [GitHub Releases](https://github.com/iprjkt/tanzanite-halium/releases/latest).
+2. Boot into OrangeFox/TWRP and make sure **Slot A** is active.
+3. Flash `Format-Data-Ext4-Tanzanite.zip`, then **Reboot > Recovery**.
+4. Flash `tanzanite-ut24.04-halium12-v2.0.0-*.zip`, then **Reboot System**.
+5. **Switch OS anytime**: simply reboot and pick **Ubuntu Touch 24.04 (Noble)**, **Android (HyperOS)**, or **OrangeFox Recovery** in the **GNU GRUB 2** boot menu using **Vol+ / Vol-** and **Power**.
 
 ---
 
 ## Repository Layout
 
 - [`deviceinfo`](deviceinfo): Halium 12 device configuration for Redmi Note 14 4G.
-- [`switcher-app/`](switcher-app): Android dual-boot switcher app (Jetpack Compose + Miuix).
+- [`tools/bootmenu/`](tools/bootmenu/README.md): Classic PC GNU GRUB 2 framebuffer boot menu, streaming `xz-embedded` (`ARM64 BCJ`) + `cpio` `/init`, and dual-boot `boot.img` builder.
 - [`flashable_zips/`](flashable_zips): Template scripts and binaries for the recovery installer.
-- [`overlay/`](overlay): Ubuntu Touch rootfs overlay files (drivers, audio, graphics, Vulkan ICD, udev rules).
+- [`overlay/`](overlay): Ubuntu Touch rootfs overlay files (drivers, audio, graphics, Vulkan ICD, 60fps Chromium shim, udev rules).
 - [`ramdisk-overlay/`](ramdisk-overlay): Boot ramdisk modifications.
 - [`vendor-ramdisk-overlay/`](vendor-ramdisk-overlay): Prebuilt MediaTek vendor kernel modules (387 modules including `vendor_dlkm`).
-- [`scripts/`](scripts): Tooling and hardware consistency checkers (`check_modules.sh`, `check_device_config.sh`, etc.).
+- [`scripts/`](scripts): Tooling and hardware consistency checkers (`check_modules.sh`, `check_device_config.sh`, `build_zip_local.sh`, etc.).
+- [`switcher-app/`](switcher-app): Legacy Android switcher app (superseded by the built-in GNU GRUB 2 boot menu in v2.0.0).
 - [`docs/`](docs): Technical documentation and troubleshooting guides:
   - [`BOOTLOADER_AVB_LK.md`](docs/BOOTLOADER_AVB_LK.md): Technical analysis of MT6789 boot security and Preloader Engineering + disabled AVB architecture.
   - [`MODULE_AUDIT.md`](docs/MODULE_AUDIT.md): Technical audit of vendor kernel modules, GKI `vendor_dlkm`, and peripheral subsystems.
