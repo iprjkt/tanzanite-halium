@@ -379,6 +379,7 @@ process_bind_mounts() {
 					# Deal with redirected directories
 					if [ "$4" = "transition" ] || [ "$3" = "synced" ]; then
 						cp -aR $dstpath $srcpath
+						sync
 					else
 						mkdir $srcpath
 						chown $dstown $srcpath
@@ -388,6 +389,10 @@ process_bind_mounts() {
 			elif [ "$3" = "synced" ]; then
 				# Process existing synced paths
 				sync_dirs $dstpath . $srcpath
+			elif [ "$1" = "/var/lib/extrausers" ] && [ ! -s "$srcpath/passwd" ]; then
+				tell_kmsg "Healing empty/missing $srcpath from $dstpath"
+				cp -af "$dstpath"/. "$srcpath"/
+				sync
 			fi
 
 			if [ "$5" = "none" ]; then

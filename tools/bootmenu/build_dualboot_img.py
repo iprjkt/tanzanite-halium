@@ -114,6 +114,44 @@ def main() -> None:
         if os.path.exists(mke2fs):
             os.remove(mke2fs)
 
+        # Harden scripts/halium process_bind_mounts: flush transition copies with sync
+        # and self-heal 0-byte /var/lib/extrausers/passwd caused by ext4 delayed allocation
+        halium_script = os.path.join(td_h, "scripts", "halium")
+        if os.path.exists(halium_script):
+            hs = open(halium_script, "r").read()
+            old_blk = (
+                '\t\t\t\t\tif [ "$4" = "transition" ] || [ "$3" = "synced" ]; then\n'
+                '\t\t\t\t\t\tcp -aR $dstpath $srcpath\n'
+                '\t\t\t\t\telse'
+            )
+            new_blk = (
+                '\t\t\t\t\tif [ "$4" = "transition" ] || [ "$3" = "synced" ]; then\n'
+                '\t\t\t\t\t\tcp -aR $dstpath $srcpath\n'
+                '\t\t\t\t\t\tsync\n'
+                '\t\t\t\t\telse'
+            )
+            if old_blk in hs:
+                hs = hs.replace(old_blk, new_blk, 1)
+            old_sync = (
+                '\t\t\telif [ "$3" = "synced" ]; then\n'
+                '\t\t\t\t# Process existing synced paths\n'
+                '\t\t\t\tsync_dirs $dstpath . $srcpath\n'
+                '\t\t\tfi'
+            )
+            new_sync = (
+                '\t\t\telif [ "$3" = "synced" ]; then\n'
+                '\t\t\t\t# Process existing synced paths\n'
+                '\t\t\t\tsync_dirs $dstpath . $srcpath\n'
+                '\t\t\telif [ "$1" = "/var/lib/extrausers" ] && [ ! -s "$srcpath/passwd" ]; then\n'
+                '\t\t\t\ttell_kmsg "Healing empty/missing $srcpath from $dstpath"\n'
+                '\t\t\t\tcp -af "$dstpath"/. "$srcpath"/\n'
+                '\t\t\t\tsync\n'
+                '\t\t\tfi'
+            )
+            if old_sync in hs:
+                hs = hs.replace(old_sync, new_sync, 1)
+            open(halium_script, "w").write(hs)
+
         hxz = xz_arm64(pack_cpio_dir(td_h))
 
         # 2. Extract and clean Android stage-1 ramdisk (prefer init.real if stock was KSU-LKM patched)

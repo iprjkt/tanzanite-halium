@@ -36,7 +36,7 @@ ROOTFS="${ROOTFS:-$DEFAULT_ROOTFS}"
 GSI="${GSI:-$ROOT/ota/halium_halium_arm64.tar.xz}"
 
 # --- version metadata --------------------------------------------------------
-PORT_VERSION="${PORT_VERSION:-2.0.0}"
+PORT_VERSION="${PORT_VERSION:-2.0.1}"
 UT_RELEASE="ut24.04"
 HALIUM_VERSION="halium12"
 BUILD_DATE="$(date -u +%Y%m%d)"
@@ -126,6 +126,7 @@ cp -f "$PART_DIR/boot.img"        "$STAGE/partitions/"
 
 # Device overlay applied on top of the extracted rootfs
 echo "[*] Building device_tanzanite_system.tar.gz"
+chmod 440 "$ROOT/overlay/system/etc/sudoers.d/phablet_nopasswd" 2>/dev/null || true
 (cd "$ROOT/overlay/system" && tar --numeric-owner --owner=0 --group=0 -czf "$STAGE/device_tanzanite_system.tar.gz" .)
 
 # Rootfs (Focal, ships libhybris) + Halium 12 GSI (contains android-rootfs.img)

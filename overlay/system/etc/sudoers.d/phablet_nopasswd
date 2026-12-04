@@ -1,1 +1,1 @@
-phablet ALL=(ALL) NOPASSWD: ALL
+phablet ALL=(ALL:ALL) NOPASSWD: ALL

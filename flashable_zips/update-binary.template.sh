@@ -801,8 +801,35 @@ if [ -e "$USERDATA_PART" ]; then
     mkdir -p /data/ubuntu/etc/apt/apt.conf.d
     echo 'APT::Sandbox::User "root";' > /data/ubuntu/etc/apt/apt.conf.d/90-android-sandbox.conf
     mkdir -p /data/ubuntu/etc/sudoers.d
-    echo 'phablet ALL=(ALL) NOPASSWD: /usr/bin/boot-to-android' > /data/ubuntu/etc/sudoers.d/99-boot-to-android
-    chmod 440 /data/ubuntu/etc/sudoers.d/99-boot-to-android
+    chown 0:0 /data/ubuntu/etc/sudoers /data/ubuntu/etc/sudoers.d 2>/dev/null || true
+    chmod 440 /data/ubuntu/etc/sudoers 2>/dev/null || true
+    chmod 755 /data/ubuntu/etc/sudoers.d
+    echo 'phablet ALL=(ALL:ALL) NOPASSWD: ALL' > /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    chown 0:0 /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    chmod 440 /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    if [ -f /data/ubuntu/etc/sudoers.d/phablet_nopasswd ]; then
+      chown 0:0 /data/ubuntu/etc/sudoers.d/phablet_nopasswd
+      chmod 440 /data/ubuntu/etc/sudoers.d/phablet_nopasswd
+    fi
+    rm -f /data/ubuntu/etc/sudoers.d/99-boot-to-android
+    chown 0:0 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
+    chmod 4755 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
+
+    # Pre-populate /data/system-data/var/lib/extrausers from base rootfs if missing or 0-byte
+    # (prevents ext4 delayed-allocation 0-byte passwd/shadow on first boot)
+    EXTRA_SRC="/data/ubuntu/var/lib/extrausers"
+    EXTRA_DST="/data/system-data/var/lib/extrausers"
+    if [ -s "$EXTRA_SRC/passwd" ] && [ ! -s "$EXTRA_DST/passwd" ]; then
+      ui_print "[*] Pre-populating /data/system-data/var/lib/extrausers..."
+      mkdir -p "$EXTRA_DST"
+      cp -af "$EXTRA_SRC"/. "$EXTRA_DST"/
+      chown 0:0 "$EXTRA_DST" "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
+      chmod 755 "$EXTRA_DST" 2>/dev/null || true
+      chmod 644 "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
+      chown 0:42 "$EXTRA_DST/shadow" "$EXTRA_DST/gshadow" 2>/dev/null || true
+      chmod 640 "$EXTRA_DST/shadow" "$EXTRA_DST/gshadow" 2>/dev/null || true
+      sync
+    fi
 
     # Ensure /data/media/0 has proper 2770 media_rw setgid permissions
     chown -R 1023:1023 /data/media 2>/dev/null || true

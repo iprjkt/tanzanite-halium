@@ -9,6 +9,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 Artifacts are named `tanzanite-ut<UT>-halium<H>-v<version>-<date>-<commit>.zip`. Only the newest
 artifact is linked from the README; older ones remain under their release tags.
 
+## [2.0.1] - 2026-12-05
+
+Hotfix release addressing fresh-install `extrausers` 0-byte lockscreen/auth corruption, GRUB
+Recovery entry boot target, and `sudo` / `usb-moded` hardening.
+
+### Fixed
+
+- **0-byte `/data/system-data/var/lib/extrausers/*` on fresh install (missing `phablet` user,
+  un-unlockable lockscreen, PAM/AccountsService auth failure, ADB disabled)**:
+  - Pre-populated `/data/system-data/var/lib/extrausers` from base rootfs with verified ownership
+    (`0:0` for `passwd`/`group`, `0:42` for `shadow`/`gshadow`) and `sync` during Recovery flash
+    in `update-binary.template.sh`.
+  - Added `sync` after writable-path `transition` copy plus automatic self-healing in
+    `scripts/halium` (`boot_dualboot_grub.img`) whenever `/var/lib/extrausers/passwd` is 0 bytes.
+- **GNU GRUB 2 `OrangeFox Recovery` option booting Android instead of Recovery**:
+  - Updated `tools/bootmenu/bootmenu_init.c` so selecting `OrangeFox Recovery` triggers
+    `SYS_reboot(..., "recovery")` instead of chaining `/system/bin/init` under normal boot's
+    `androidboot.force_normal_boot = "1"` bootconfig.
+- **Native UT 24.04 `usb-moded` & hardened passwordless `sudo`**:
+  - Removed stale Focal `0.86.0+mer64` `overlay/system/usr/sbin/usb_moded` so UT 24.04 Noble's
+    native `0.86.0+mer69` runs (keeping `USB_MODED_ARGS=-r` for emergency SSH rescue).
+  - Upgraded `phablet` sudoers rule to `phablet ALL=(ALL:ALL) NOPASSWD: ALL` and enforced
+    `0440` `0:0` permissions in `build_zip_local.sh` and `update-binary.template.sh`.
+
+---
+
 ## [2.0.0] - 2026-12-03
 
 Major upgrade to **Ubuntu Touch 24.04 (Noble)** with **EvernightKernel-2.0-Unified** and an embedded

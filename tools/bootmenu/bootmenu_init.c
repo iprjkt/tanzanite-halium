@@ -841,7 +841,18 @@ static int run_boot_menu(int default_sel, int timeout_sec) {
     int code = menu_items[chosen].choice_id;
     close_input_devices();
 
-    if (code == 13) {
+    if (code == 12) {
+        /*
+         * Normal boots carry androidboot.force_normal_boot="1" in /proc/bootconfig,
+         * which makes vendor_boot's /system/bin/init boot Android instead of OrangeFox.
+         * Reboot with reason "recovery" so MTK LK drops force_normal_boot and our
+         * is_recovery_boot() chains straight into OrangeFox Recovery.
+         */
+        sync();
+        syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
+                LINUX_REBOOT_CMD_RESTART2, "recovery");
+        for (;;) pause();
+    } else if (code == 13) {
         sync();
         syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2,
                 LINUX_REBOOT_CMD_RESTART2, "bootloader");
