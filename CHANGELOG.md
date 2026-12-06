@@ -9,6 +9,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 Artifacts are named `tanzanite-ut<UT>-halium<H>-v<version>-<date>-<commit>.zip`. Only the newest
 artifact is linked from the README; older ones remain under their release tags.
 
+## [2.0.2] - 2026-12-06
+
+Kernel filesystem expansion release (`5.10.269-EvernightKernel-2.0-Unified`).
+
+### Added
+
+- **Additional built-in kernel filesystems (`EvernightKernel-2.0-Unified`)**:
+  - **APFS (`CONFIG_APFS_FS=y`)** via in-tree `linux-apfs-rw` (`e9bd164`, read-only default).
+  - **ISO9660 (`CONFIG_ISO9660_FS=y`, `CONFIG_JOLIET=y`, `CONFIG_ZISOFS=y`)** and **UDF (`CONFIG_UDF_FS=y`)** for optical/ISO image mounting.
+  - **SquashFS (`CONFIG_SQUASHFS=y`)** with `XATTR`, `ZLIB`, `LZ4`, `LZO`, `XZ`, `ZSTD`, and `DECOMP_MULTI_PERCPU`.
+  - **OverlayFS (`CONFIG_OVERLAY_FS=y`)** verified enabled.
+
+---
+
 ## [2.0.1] - 2026-12-05
 
 Hotfix release addressing fresh-install `extrausers` 0-byte lockscreen/auth corruption, GRUB

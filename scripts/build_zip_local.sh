@@ -36,7 +36,7 @@ ROOTFS="${ROOTFS:-$DEFAULT_ROOTFS}"
 GSI="${GSI:-$ROOT/ota/halium_halium_arm64.tar.xz}"
 
 # --- version metadata --------------------------------------------------------
-PORT_VERSION="${PORT_VERSION:-2.0.1}"
+PORT_VERSION="${PORT_VERSION:-2.0.2}"
 UT_RELEASE="ut24.04"
 HALIUM_VERSION="halium12"
 BUILD_DATE="$(date -u +%Y%m%d)"
