@@ -1,0 +1,50 @@
+{
+  "policies": {
+    "Preferences": {
+      "layout.css.devPixelsPerPx": {
+        "Value": "2.2",
+        "Status": "default"
+      },
+      "gfx.webrender.software": {
+        "Value": true,
+        "Status": "default"
+      },
+      "gfx.canvas.accelerated": {
+        "Value": false,
+        "Status": "default"
+      },
+      "gfx.webrender.max-partial-present-rects": {
+        "Value": 4,
+        "Status": "default"
+      },
+      "gfx.webrender.allow-partial-present-buffer-age": {
+        "Value": true,
+        "Status": "default"
+      },
+      "layout.css.backdrop-filter.enabled": {
+        "Value": false,
+        "Status": "default"
+      },
+      "layout.frame_rate": {
+        "Value": 30,
+        "Status": "default"
+      },
+      "ui.prefersReducedMotion": {
+        "Value": 1,
+        "Status": "default"
+      },
+      "media.hardware-video-decoding.enabled": {
+        "Value": false,
+        "Status": "default"
+      },
+      "dom.ipc.processCount": {
+        "Value": 4,
+        "Status": "default"
+      },
+      "browser.tabs.unloadOnLowMemory": {
+        "Value": true,
+        "Status": "default"
+      }
+    }
+  }
+}

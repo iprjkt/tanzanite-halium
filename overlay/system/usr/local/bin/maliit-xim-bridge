@@ -1,0 +1,1431 @@
+#!/usr/bin/env python3
+"""
+maliit-xim-bridge: Lightweight XIM <-> Maliit P2P D-Bus bridge for Ubuntu Touch (Lomiri).
+
+Allows X11/XWayland applications (including Snap Firefox & Chromium using GTK's
+built-in im-xim module) to automatically show/hide the native Lomiri Maliit
+on-screen keyboard and receive committed UTF-8 text and special keys (Backspace,
+Enter, Tab, Arrow keys, etc.).
+"""
+
+import ctypes
+import glob
+import logging
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[maliit-xim-bridge] %(levelname)s: %(message)s",
+)
+log = logging.getLogger("maliit-xim-bridge")
+
+# ---------------------------------------------------------------------------
+# XIM Protocol Constants (from libX11 XimProto.h)
+# ---------------------------------------------------------------------------
+XIM_CONNECT = 1
+XIM_CONNECT_REPLY = 2
+XIM_DISCONNECT = 3
+XIM_DISCONNECT_REPLY = 4
+XIM_ERROR = 20
+XIM_OPEN = 30
+XIM_OPEN_REPLY = 31
+XIM_CLOSE = 32
+XIM_CLOSE_REPLY = 33
+XIM_SET_EVENT_MASK = 37
+XIM_ENCODING_NEGOTIATION = 38
+XIM_ENCODING_NEGOTIATION_REPLY = 39
+XIM_QUERY_EXTENSION = 40
+XIM_QUERY_EXTENSION_REPLY = 41
+XIM_SET_IM_VALUES = 42
+XIM_SET_IM_VALUES_REPLY = 43
+XIM_GET_IM_VALUES = 44
+XIM_GET_IM_VALUES_REPLY = 45
+XIM_CREATE_IC = 50
+XIM_CREATE_IC_REPLY = 51
+XIM_DESTROY_IC = 52
+XIM_DESTROY_IC_REPLY = 53
+XIM_SET_IC_VALUES = 54
+XIM_SET_IC_VALUES_REPLY = 55
+XIM_GET_IC_VALUES = 56
+XIM_GET_IC_VALUES_REPLY = 57
+XIM_SET_IC_FOCUS = 58
+XIM_UNSET_IC_FOCUS = 59
+XIM_FORWARD_EVENT = 60
+XIM_SYNC = 61
+XIM_SYNC_REPLY = 62
+XIM_COMMIT = 63
+XIM_RESET_IC = 64
+XIM_RESET_IC_REPLY = 65
+
+XimType_CARD8 = 1
+XimType_CARD16 = 2
+XimType_CARD32 = 3
+XimType_STRING8 = 4
+XimType_Window = 5
+XimType_XIMStyles = 10
+XimType_XRectangle = 11
+XimType_XPoint = 12
+XimType_XFontSet = 13
+XimType_NEST = 0x7FFF
+
+XimLookupChars = 0x0002
+
+# XIMStyle flags
+XIMPreeditPosition = 0x0004
+XIMPreeditNothing = 0x0008
+XIMStatusNothing = 0x0400
+
+# X11 event constants
+DestroyNotify = 17
+SelectionRequest = 30
+SelectionNotify = 31
+ClientMessage = 33
+GenericEvent = 35
+PropertyChangeMask = 1 << 22
+StructureNotifyMask = 1 << 17
+CurrentTime = 0
+RevertToPointerRoot = 1
+IsViewable = 2
+PropModeReplace = 0
+PropModeAppend = 2
+AnyPropertyType = 0
+XA_ATOM = 4
+XA_STRING = 31
+
+# XInput2 constants
+XIAllMasterDevices = 1
+XI_RawButtonPress = 15
+XI_RawTouchBegin = 22
+
+# Supported IM and IC attributes
+IM_ATTRS = [
+    (0, XimType_XIMStyles, b"queryInputStyle"),
+]
+
+IC_ATTRS = [
+    (0, XimType_CARD32, b"inputStyle"),
+    (1, XimType_Window, b"clientWindow"),
+    (2, XimType_Window, b"focusWindow"),
+    (3, XimType_CARD32, b"filterEvents"),
+    (4, XimType_NEST, b"preeditAttributes"),
+    (5, XimType_NEST, b"statusAttributes"),
+    (6, XimType_XPoint, b"spotLocation"),
+    (7, XimType_XRectangle, b"area"),
+    (8, XimType_XRectangle, b"areaNeeded"),
+    (9, XimType_XFontSet, b"fontSet"),
+    (10, XimType_CARD32, b"foreground"),
+    (11, XimType_CARD32, b"background"),
+    (12, XimType_CARD32, b"lineSpace"),
+    (13, XimType_CARD32, b"preeditState"),
+]
+
+# Qt::Key -> X11 KeySym mapping for special keys from Maliit keyEvent
+QT_TO_KEYSYM = {
+    0x01000000: 0xFF1B,  # Escape
+    0x01000001: 0xFF09,  # Tab
+    0x01000002: 0xFE20,  # Backtab / ISO_Left_Tab
+    0x01000003: 0xFF08,  # Backspace
+    0x01000004: 0xFF0D,  # Return
+    0x01000005: 0xFF0D,  # Enter -> Return
+    0x01000006: 0xFF63,  # Insert
+    0x01000007: 0xFFFF,  # Delete
+    0x01000010: 0xFF50,  # Home
+    0x01000011: 0xFF57,  # End
+    0x01000012: 0xFF51,  # Left
+    0x01000013: 0xFF52,  # Up
+    0x01000014: 0xFF53,  # Right
+    0x01000015: 0xFF54,  # Down
+    0x01000016: 0xFF55,  # PageUp
+    0x01000017: 0xFF56,  # PageDown
+}
+
+# ---------------------------------------------------------------------------
+# ctypes X11 + XTest bindings (LP64 aarch64)
+# ---------------------------------------------------------------------------
+c_ulong = ctypes.c_ulong
+c_long = ctypes.c_long
+c_int = ctypes.c_int
+c_uint = ctypes.c_uint
+c_void_p = ctypes.c_void_p
+c_char_p = ctypes.c_char_p
+c_ubyte = ctypes.c_ubyte
+
+
+class XClientMessageData(ctypes.Union):
+    _fields_ = [
+        ("b", ctypes.c_ubyte * 20),
+        ("s", ctypes.c_short * 10),
+        ("l", c_long * 5),
+    ]
+
+
+class XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("window", c_ulong),
+        ("message_type", c_ulong),
+        ("format", c_int),
+        ("data", XClientMessageData),
+    ]
+
+
+class XSelectionRequestEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("owner", c_ulong),
+        ("requestor", c_ulong),
+        ("selection", c_ulong),
+        ("target", c_ulong),
+        ("property", c_ulong),
+        ("time", c_ulong),
+    ]
+
+
+class XSelectionEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("requestor", c_ulong),
+        ("selection", c_ulong),
+        ("target", c_ulong),
+        ("property", c_ulong),
+        ("time", c_ulong),
+    ]
+
+
+class XDestroyWindowEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("event", c_ulong),
+        ("window", c_ulong),
+    ]
+
+
+class XGenericEventCookie(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("extension", c_int),
+        ("evtype", c_int),
+        ("cookie", c_uint),
+        ("data", c_void_p),
+    ]
+
+
+class XIEventMask(ctypes.Structure):
+    _fields_ = [
+        ("deviceid", c_int),
+        ("mask_len", c_int),
+        ("mask", ctypes.POINTER(c_ubyte)),
+    ]
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("x", c_int),
+        ("y", c_int),
+        ("width", c_int),
+        ("height", c_int),
+        ("border_width", c_int),
+        ("depth", c_int),
+        ("visual", c_void_p),
+        ("root", c_ulong),
+        ("c_class", c_int),
+        ("bit_gravity", c_int),
+        ("win_gravity", c_int),
+        ("backing_store", c_int),
+        ("backing_planes", c_ulong),
+        ("backing_pixel", c_ulong),
+        ("save_under", c_int),
+        ("colormap", c_ulong),
+        ("map_installed", c_int),
+        ("map_state", c_int),
+        ("all_event_masks", c_long),
+        ("your_event_mask", c_long),
+        ("do_not_propagate_mask", c_long),
+        ("override_redirect", c_int),
+        ("screen", c_void_p),
+    ]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", c_int),
+        ("xclient", XClientMessageEvent),
+        ("xselectionrequest", XSelectionRequestEvent),
+        ("xselection", XSelectionEvent),
+        ("xdestroywindow", XDestroyWindowEvent),
+        ("xcookie", XGenericEventCookie),
+        ("pad", c_long * 24),
+    ]
+
+
+libX11 = ctypes.CDLL("libX11.so.6")
+libXtst = ctypes.CDLL("libXtst.so.6")
+try:
+    libXi = ctypes.CDLL("libXi.so.6")
+except OSError:
+    libXi = None
+
+libX11.XOpenDisplay.argtypes = [c_char_p]
+libX11.XOpenDisplay.restype = c_void_p
+libX11.XCloseDisplay.argtypes = [c_void_p]
+libX11.XCloseDisplay.restype = c_int
+libX11.XConnectionNumber.argtypes = [c_void_p]
+libX11.XConnectionNumber.restype = c_int
+libX11.XDefaultRootWindow.argtypes = [c_void_p]
+libX11.XDefaultRootWindow.restype = c_ulong
+libX11.XCreateSimpleWindow.argtypes = [
+    c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong
+]
+libX11.XCreateSimpleWindow.restype = c_ulong
+libX11.XDestroyWindow.argtypes = [c_void_p, c_ulong]
+libX11.XDestroyWindow.restype = c_int
+libX11.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
+libX11.XSelectInput.restype = c_int
+libX11.XInternAtom.argtypes = [c_void_p, c_char_p, c_int]
+libX11.XInternAtom.restype = c_ulong
+libX11.XSetSelectionOwner.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong]
+libX11.XSetSelectionOwner.restype = c_int
+libX11.XGetSelectionOwner.argtypes = [c_void_p, c_ulong]
+libX11.XGetSelectionOwner.restype = c_ulong
+libX11.XChangeProperty.argtypes = [
+    c_void_p, c_ulong, c_ulong, c_ulong, c_int, c_int, c_void_p, c_int
+]
+libX11.XChangeProperty.restype = c_int
+libX11.XGetWindowProperty.argtypes = [
+    c_void_p, c_ulong, c_ulong, c_long, c_long, c_int, c_ulong,
+    ctypes.POINTER(c_ulong), ctypes.POINTER(c_int),
+    ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
+    ctypes.POINTER(ctypes.POINTER(c_ubyte)),
+]
+libX11.XGetWindowProperty.restype = c_int
+libX11.XFree.argtypes = [c_void_p]
+libX11.XFree.restype = c_int
+libX11.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, ctypes.POINTER(XEvent)]
+libX11.XSendEvent.restype = c_int
+libX11.XFlush.argtypes = [c_void_p]
+libX11.XFlush.restype = c_int
+libX11.XPending.argtypes = [c_void_p]
+libX11.XPending.restype = c_int
+libX11.XNextEvent.argtypes = [c_void_p, ctypes.POINTER(XEvent)]
+libX11.XNextEvent.restype = c_int
+libX11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+libX11.XKeysymToKeycode.restype = c_ubyte
+libX11.XSync.argtypes = [c_void_p, c_int]
+libX11.XSync.restype = c_int
+libX11.XGetInputFocus.argtypes = [c_void_p, ctypes.POINTER(c_ulong), ctypes.POINTER(c_int)]
+libX11.XGetInputFocus.restype = c_int
+libX11.XSetInputFocus.argtypes = [c_void_p, c_ulong, c_int, c_ulong]
+libX11.XSetInputFocus.restype = c_int
+libX11.XQueryPointer.argtypes = [
+    c_void_p, c_ulong, ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
+    ctypes.POINTER(c_int), ctypes.POINTER(c_int),
+    ctypes.POINTER(c_int), ctypes.POINTER(c_int), ctypes.POINTER(c_uint),
+]
+libX11.XQueryPointer.restype = c_int
+libX11.XGetWindowAttributes.argtypes = [c_void_p, c_ulong, ctypes.POINTER(XWindowAttributes)]
+libX11.XGetWindowAttributes.restype = c_int
+libX11.XQueryTree.argtypes = [
+    c_void_p, c_ulong, ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
+    ctypes.POINTER(ctypes.POINTER(c_ulong)), ctypes.POINTER(c_uint),
+]
+libX11.XQueryTree.restype = c_int
+libX11.XQueryExtension.argtypes = [
+    c_void_p, c_char_p, ctypes.POINTER(c_int), ctypes.POINTER(c_int), ctypes.POINTER(c_int),
+]
+libX11.XQueryExtension.restype = c_int
+
+if libXi is not None:
+    libXi.XIQueryVersion.argtypes = [c_void_p, ctypes.POINTER(c_int), ctypes.POINTER(c_int)]
+    libXi.XIQueryVersion.restype = c_int
+    libXi.XISelectEvents.argtypes = [c_void_p, c_ulong, ctypes.POINTER(XIEventMask), c_int]
+    libXi.XISelectEvents.restype = c_int
+
+XErrorHandlerType = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)
+libX11.XSetErrorHandler.argtypes = [XErrorHandlerType]
+libX11.XSetErrorHandler.restype = c_void_p
+
+libXtst.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+libXtst.XTestFakeKeyEvent.restype = c_int
+
+
+def _x_error_handler(_dpy, _err):
+    # Prevent BadWindow / BadMatch from killing the daemon if a client exits mid-request
+    return 0
+
+
+_X_ERR_CB = XErrorHandlerType(_x_error_handler)
+libX11.XSetErrorHandler(_X_ERR_CB)
+
+
+def pad4(data: bytes) -> bytes:
+    rem = len(data) & 3
+    if rem:
+        return data + b"\x00" * (4 - rem)
+    return data
+
+
+def encode_compound_text(text: str) -> bytes:
+    """Encode Unicode string into X11 Compound Text (ASCII fast path + UTF-8 ESC % G)."""
+    try:
+        raw = text.encode("ascii")
+        # Printable ASCII + tab/newline passes verbatim in Compound Text
+        if all(b == 0x09 or b == 0x0A or 0x20 <= b <= 0x7E for b in raw):
+            return raw
+    except UnicodeEncodeError:
+        pass
+    # UTF-8 extension in X11 Compound Text (supported by libX11 since X11R6.5)
+    return b"\x1b%G" + text.encode("utf-8") + b"\x1b%@"
+
+
+# ---------------------------------------------------------------------------
+# Maliit P2P D-Bus Client
+# ---------------------------------------------------------------------------
+INPUTCONTEXT_XML = """
+<node>
+  <interface name="com.meego.inputmethod.inputcontext1">
+    <method name="activationLostEvent"/>
+    <method name="imInitiatedHide"/>
+    <method name="commitString">
+      <arg type="s" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+    </method>
+    <method name="updatePreedit">
+      <arg type="s" direction="in"/>
+      <arg type="a(iii)" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+    </method>
+    <method name="keyEvent">
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="b" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="y" direction="in"/>
+    </method>
+    <method name="updateInputMethodArea">
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+    </method>
+    <method name="setGlobalCorrectionEnabled">
+      <arg type="b" direction="in"/>
+    </method>
+    <method name="preeditRectangle">
+      <arg type="b" direction="out"/>
+      <arg type="i" direction="out"/>
+      <arg type="i" direction="out"/>
+      <arg type="i" direction="out"/>
+      <arg type="i" direction="out"/>
+    </method>
+    <method name="setRedirectKeys">
+      <arg type="b" direction="in"/>
+    </method>
+    <method name="setDetectableAutoRepeat">
+      <arg type="b" direction="in"/>
+    </method>
+    <method name="setSelection">
+      <arg type="i" direction="in"/>
+      <arg type="i" direction="in"/>
+    </method>
+    <method name="selection">
+      <arg type="b" direction="out"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="setLanguage">
+      <arg type="s" direction="in"/>
+    </method>
+    <method name="notifyExtendedAttributeChanged">
+      <arg type="i" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="v" direction="in"/>
+    </method>
+    <method name="pluginSettingsLoaded">
+      <arg type="a(sssia(ssibva{sv}))" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
+
+class MaliitClient:
+    def __init__(self, on_commit, on_key, on_hide):
+        self._on_commit = on_commit
+        self._on_key = on_key
+        self._on_hide = on_hide
+        self._conn = None
+        self._reg_id = 0
+        self._node_info = Gio.DBusNodeInfo.new_for_xml(INPUTCONTEXT_XML)
+        self._shown = False
+        self._last_preedit = ""
+
+    def ensure_connected(self) -> bool:
+        if self._conn is not None and not self._conn.is_closed():
+            return True
+        self._conn = None
+        self._reg_id = 0
+        try:
+            session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = session.call_sync(
+                "org.maliit.server",
+                "/org/maliit/server/address",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant("(ss)", ("org.maliit.Server.Address", "address")),
+                None,
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            )
+            addr = res.unpack()[0]
+            conn = Gio.DBusConnection.new_for_address_sync(
+                addr,
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT,
+                None,
+                None,
+            )
+            self._reg_id = conn.register_object(
+                "/com/meego/inputmethod/inputcontext",
+                self._node_info.interfaces[0],
+                self._handle_method_call,
+                None,
+                None,
+            )
+            conn.connect("closed", self._on_closed)
+            self._conn = conn
+            log.info("Connected to maliit-server at %s", addr)
+            return True
+        except Exception as exc:
+            log.warning("Failed to connect to maliit-server: %s", exc)
+            return False
+
+    def _on_closed(self, _conn, _remote_peer_vanished, _err):
+        log.info("maliit-server connection closed")
+        self._conn = None
+        self._reg_id = 0
+        self._shown = False
+
+    def _handle_method_call(
+        self, _conn, _sender, _obj_path, _iface, method, params, invocation
+    ):
+        args = params.unpack()
+        if method == "commitString":
+            text = args[0]
+            self._last_preedit = ""
+            if text:
+                self._on_commit(text)
+            invocation.return_value(None)
+        elif method == "updatePreedit":
+            # In case prediction/preedit is ever active, track text (we disable
+            # prediction in updateWidgetInformation so keys commit directly).
+            self._last_preedit = args[0]
+            invocation.return_value(None)
+        elif method == "keyEvent":
+            key_type, key_code, modifiers, text, _auto_rep, _count, _req_type = args
+            self._on_key(key_type, key_code, modifiers, text)
+            invocation.return_value(None)
+        elif method == "imInitiatedHide":
+            self._shown = False
+            self._on_hide()
+            invocation.return_value(None)
+        elif method == "activationLostEvent":
+            self._shown = False
+            invocation.return_value(None)
+        elif method == "preeditRectangle":
+            invocation.return_value(GLib.Variant("(biiii)", (False, 0, 0, 0, 0)))
+        elif method == "selection":
+            invocation.return_value(GLib.Variant("(bs)", (False, "")))
+        else:
+            invocation.return_value(None)
+
+    def _call_async(self, method, variant=None):
+        if not self.ensure_connected():
+            return
+        try:
+            self._conn.call(
+                None,
+                "/com/meego/inputmethod/uiserver1",
+                "com.meego.inputmethod.uiserver1",
+                method,
+                variant,
+                None,
+                Gio.DBusCallFlags.NO_AUTO_START,
+                1500,
+                None,
+                self._on_call_done,
+                method,
+            )
+        except Exception as exc:
+            log.warning("Maliit %s dispatch failed: %s", method, exc)
+            self._conn = None
+
+    def _on_call_done(self, conn, res, method):
+        try:
+            conn.call_finish(res)
+        except Exception as exc:
+            log.warning("Maliit %s failed: %s", method, exc)
+            if conn is self._conn:
+                self._conn = None
+
+    def show(self):
+        if not self.ensure_connected():
+            return
+        self._call_async("activateContext")
+        # Disable prediction & preedit so every Maliit tap commits immediately to XIM
+        state = {
+            "focusState": GLib.Variant("b", True),
+            "contentType": GLib.Variant("i", 0),
+            "predictionEnabled": GLib.Variant("b", False),
+            "correctionEnabled": GLib.Variant("b", False),
+            "autoCapitalizationEnabled": GLib.Variant("b", False),
+            "hiddenText": GLib.Variant("b", False),
+            "hasSelection": GLib.Variant("b", False),
+        }
+        self._call_async("updateWidgetInformation", GLib.Variant("(a{sv}b)", (state, True)))
+        self._call_async("showInputMethod")
+        self._shown = True
+
+    def hide(self):
+        if not self._shown and self._conn is None:
+            return
+        self._shown = False
+        if self._conn is not None and not self._conn.is_closed():
+            state = {"focusState": GLib.Variant("b", False)}
+            self._call_async("updateWidgetInformation", GLib.Variant("(a{sv}b)", (state, True)))
+            self._call_async("hideInputMethod")
+
+    def reset(self):
+        if self._conn is not None and not self._conn.is_closed():
+            self._call_async("reset")
+
+
+# ---------------------------------------------------------------------------
+# XIM Client State & XIM Server
+# ---------------------------------------------------------------------------
+class XimClient:
+    def __init__(self, client_win: int, ims_win: int):
+        self.client_win = client_win
+        self.ims_win = ims_win
+        self.endian = "<"
+        self.more_buf = bytearray()
+        self.ims = {}  # im_id -> set(ic_ids)
+        self.prop_seq = 0
+        self.focus_win = 0
+
+
+class XimBridgeServer:
+    SERVER_NAME = b"maliit"
+
+    def __init__(self):
+        self.dpy = None
+        self.root = 0
+        self.server_win = 0
+        self.io_watch_id = 0
+        self.display_name = None
+        self.xi_opcode = -1
+
+        self.clients_by_ims = {}     # ims_win -> XimClient
+        self.clients_by_comm = {}    # client_win -> XimClient
+        self.next_im_id = 1
+        self.next_ic_id = 1
+        self.active_target = None    # (XimClient, im_id, ic_id)
+        self.hide_timer_id = 0
+        self.last_im_hide_ts = 0.0
+        self.last_unset_focus_ts = 0.0
+
+        self.maliit = MaliitClient(
+            on_commit=self._handle_maliit_commit,
+            on_key=self._handle_maliit_key,
+            on_hide=self._handle_maliit_hide,
+        )
+
+    def _detect_display(self):
+        candidates = []
+        env_d = os.environ.get("DISPLAY")
+        if env_d:
+            candidates.append(env_d)
+        try:
+            out = subprocess.check_output(
+                ["systemctl", "--user", "show-environment"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            for line in out.splitlines():
+                if line.startswith("DISPLAY="):
+                    val = line.split("=", 1)[1].strip()
+                    if val and val not in candidates:
+                        candidates.insert(0, val)
+        except Exception:
+            pass
+        # Fall back to newest socket in /tmp/.X11-unix/X*
+        socks = sorted(
+            glob.glob("/tmp/.X11-unix/X*"),
+            key=lambda p: os.path.getmtime(p),
+            reverse=True,
+        )
+        for s in socks:
+            name = ":" + os.path.basename(s)[1:]
+            if name not in candidates:
+                candidates.append(name)
+        return candidates
+
+    def try_connect_x11(self) -> bool:
+        if self.dpy:
+            return True
+        for disp in self._detect_display():
+            dpy = libX11.XOpenDisplay(disp.encode("ascii"))
+            if dpy:
+                self._init_x11(dpy, disp)
+                return True
+        return False
+
+    def _intern(self, name: bytes) -> int:
+        return libX11.XInternAtom(self.dpy, name, 0)
+
+    def _init_x11(self, dpy, disp_name: str):
+        self.dpy = dpy
+        self.display_name = disp_name
+        self.root = libX11.XDefaultRootWindow(dpy)
+        self.server_win = libX11.XCreateSimpleWindow(
+            dpy, self.root, 0, 0, 1, 1, 0, 0, 0
+        )
+        libX11.XSelectInput(dpy, self.server_win, PropertyChangeMask)
+
+        self.a_xim_servers = self._intern(b"XIM_SERVERS")
+        self.a_server = self._intern(b"@server=" + self.SERVER_NAME)
+        self.a_locales = self._intern(b"LOCALES")
+        self.a_transport = self._intern(b"TRANSPORT")
+        self.a_xconnect = self._intern(b"_XIM_XCONNECT")
+        self.a_protocol = self._intern(b"_XIM_PROTOCOL")
+        self.a_moredata = self._intern(b"_XIM_MOREDATA")
+
+        libX11.XSetSelectionOwner(dpy, self.a_server, self.server_win, CurrentTime)
+        self._register_xim_servers_prop()
+        self._setup_xinput2()
+        libX11.XFlush(dpy)
+
+        fd = libX11.XConnectionNumber(dpy)
+        self.io_watch_id = GLib.io_add_watch(
+            fd,
+            GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+            self._on_x11_io,
+        )
+        log.info(
+            "Registered XIM server @server=%s on DISPLAY=%s (win=0x%x)",
+            self.SERVER_NAME.decode(),
+            disp_name,
+            self.server_win,
+        )
+
+    def _register_xim_servers_prop(self):
+        actual_type = c_ulong(0)
+        actual_fmt = c_int(0)
+        nitems = c_ulong(0)
+        bytes_after = c_ulong(0)
+        prop_ptr = ctypes.POINTER(c_ubyte)()
+        atoms = []
+        rc = libX11.XGetWindowProperty(
+            self.dpy,
+            self.root,
+            self.a_xim_servers,
+            0,
+            1024,
+            0,
+            XA_ATOM,
+            ctypes.byref(actual_type),
+            ctypes.byref(actual_fmt),
+            ctypes.byref(nitems),
+            ctypes.byref(bytes_after),
+            ctypes.byref(prop_ptr),
+        )
+        if rc == 0 and prop_ptr and actual_fmt.value == 32 and nitems.value > 0:
+            arr = ctypes.cast(prop_ptr, ctypes.POINTER(c_long))
+            for i in range(nitems.value):
+                a = arr[i]
+                if a != self.a_server:
+                    atoms.append(a)
+            libX11.XFree(prop_ptr)
+        elif prop_ptr:
+            libX11.XFree(prop_ptr)
+
+        atoms.insert(0, self.a_server)
+        buf = (c_long * len(atoms))(*atoms)
+        libX11.XChangeProperty(
+            self.dpy,
+            self.root,
+            self.a_xim_servers,
+            XA_ATOM,
+            32,
+            PropModeReplace,
+            buf,
+            len(atoms),
+        )
+
+    def _disconnect_x11(self):
+        if self.io_watch_id:
+            GLib.source_remove(self.io_watch_id)
+            self.io_watch_id = 0
+        self.clients_by_ims.clear()
+        self.clients_by_comm.clear()
+        self.active_target = None
+        self.maliit.hide()
+        self.dpy = None
+        log.info("Disconnected from X11 DISPLAY=%s; waiting for reconnect", self.display_name)
+
+    def _on_x11_io(self, _src, cond):
+        if cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR):
+            self._disconnect_x11()
+            return False
+        try:
+            ev = XEvent()
+            while self.dpy and libX11.XPending(self.dpy) > 0:
+                libX11.XNextEvent(self.dpy, ctypes.byref(ev))
+                self._dispatch_x11_event(ev)
+        except Exception as exc:
+            log.error("X11 event loop error: %s", exc)
+            self._disconnect_x11()
+            return False
+        return True
+
+    def _setup_xinput2(self):
+        """Subscribe to XI_RawTouchBegin/XI_RawButtonPress on root so we can
+        restore X11 InputFocus whenever Mir XWM drops focus to PointerRoot (0x1)
+        after a native Wayland portal/file-picker dialog closes."""
+        self.xi_opcode = -1
+        if libXi is None or not self.dpy:
+            return
+        op = c_int(0)
+        ev = c_int(0)
+        err = c_int(0)
+        if not libX11.XQueryExtension(
+            self.dpy, b"XInputExtension", ctypes.byref(op), ctypes.byref(ev), ctypes.byref(err)
+        ):
+            return
+        maj = c_int(2)
+        minv = c_int(2)
+        if libXi.XIQueryVersion(self.dpy, ctypes.byref(maj), ctypes.byref(minv)) != 0:
+            return
+        mask_bytes = (c_ubyte * 4)()
+        mask_bytes[XI_RawButtonPress >> 3] |= 1 << (XI_RawButtonPress & 7)
+        mask_bytes[XI_RawTouchBegin >> 3] |= 1 << (XI_RawTouchBegin & 7)
+        evmask = XIEventMask()
+        evmask.deviceid = XIAllMasterDevices
+        evmask.mask_len = 4
+        evmask.mask = mask_bytes
+        libXi.XISelectEvents(self.dpy, self.root, ctypes.byref(evmask), 1)
+        self.xi_opcode = op.value
+        log.info("Enabled XInput2 focus-recovery watcher (opcode=%d, XI %d.%d)", self.xi_opcode, maj.value, minv.value)
+
+    def _is_focusable_app_window(self, win: int) -> bool:
+        if not win or win in (self.root, self.server_win) or win in self.clients_by_ims:
+            return False
+        attr = XWindowAttributes()
+        if not libX11.XGetWindowAttributes(self.dpy, win, ctypes.byref(attr)):
+            return False
+        return (
+            attr.map_state == IsViewable
+            and attr.override_redirect == 0
+            and attr.width > 50
+            and attr.height > 50
+        )
+
+    def _restore_lost_x11_focus(self):
+        if not self.dpy:
+            return
+        focus = c_ulong(0)
+        revert = c_int(0)
+        libX11.XGetInputFocus(self.dpy, ctypes.byref(focus), ctypes.byref(revert))
+        if focus.value not in (0, 1, self.root):
+            return
+
+        target = 0
+        # 1. Prefer the top-level mapped X11 window directly under the pointer
+        ret_root = c_ulong(0)
+        child = c_ulong(0)
+        rx = c_int(0)
+        ry = c_int(0)
+        wx = c_int(0)
+        wy = c_int(0)
+        mask = c_uint(0)
+        if libX11.XQueryPointer(
+            self.dpy, self.root, ctypes.byref(ret_root), ctypes.byref(child),
+            ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask),
+        ):
+            if self._is_focusable_app_window(child.value):
+                target = child.value
+
+        # 2. Fallback to the last focusWindow/clientWindow registered by an XIM client
+        if not target:
+            for c in self.clients_by_comm.values():
+                if self._is_focusable_app_window(c.focus_win):
+                    target = c.focus_win
+                    break
+
+        # 3. Fallback to the topmost viewable non-override-redirect app window
+        if not target:
+            r_ret = c_ulong(0)
+            p_ret = c_ulong(0)
+            children_ptr = ctypes.POINTER(c_ulong)()
+            nchildren = c_uint(0)
+            if libX11.XQueryTree(
+                self.dpy, self.root, ctypes.byref(r_ret), ctypes.byref(p_ret),
+                ctypes.byref(children_ptr), ctypes.byref(nchildren),
+            ) and children_ptr:
+                for i in range(nchildren.value - 1, -1, -1):
+                    w = children_ptr[i]
+                    if self._is_focusable_app_window(w):
+                        target = w
+                        break
+                libX11.XFree(children_ptr)
+
+        if target:
+            libX11.XSetInputFocus(self.dpy, target, RevertToPointerRoot, CurrentTime)
+            libX11.XFlush(self.dpy)
+            log.info("Restored lost X11 InputFocus (was 0x%x) -> 0x%x", focus.value, target)
+
+    def _dispatch_x11_event(self, ev: XEvent):
+        etype = ev.type
+        if etype == GenericEvent:
+            if (
+                self.xi_opcode >= 0
+                and ev.xcookie.extension == self.xi_opcode
+                and ev.xcookie.evtype in (XI_RawButtonPress, XI_RawTouchBegin)
+            ):
+                self._restore_lost_x11_focus()
+        elif etype == SelectionRequest:
+            self._handle_selection_request(ev.xselectionrequest)
+        elif etype == ClientMessage:
+            self._handle_client_message(ev.xclient)
+        elif etype == DestroyNotify:
+            w = ev.xdestroywindow.window
+            client = self.clients_by_comm.pop(w, None)
+            if client:
+                self.clients_by_ims.pop(client.ims_win, None)
+                if self.active_target and self.active_target[0] is client:
+                    self.active_target = None
+                    self._schedule_hide()
+
+    def _handle_selection_request(self, req: XSelectionRequestEvent):
+        prop = req.property if req.property else req.target
+        reply_bytes = None
+        if req.target == self.a_locales:
+            reply_bytes = b"@locale=C,POSIX,en,en_US,en_GB,id,id_ID,de,fr,es,it,pt,ru,ja,zh,ko"
+        elif req.target == self.a_transport:
+            reply_bytes = b"@transport=X/"
+
+        ev = XEvent()
+        ev.xselection.type = SelectionNotify
+        ev.xselection.display = self.dpy
+        ev.xselection.requestor = req.requestor
+        ev.xselection.selection = req.selection
+        ev.xselection.target = req.target
+        ev.xselection.time = req.time
+
+        if reply_bytes is not None:
+            buf = ctypes.create_string_buffer(reply_bytes, len(reply_bytes))
+            libX11.XChangeProperty(
+                self.dpy,
+                req.requestor,
+                prop,
+                req.target,
+                8,
+                PropModeReplace,
+                buf,
+                len(reply_bytes),
+            )
+            ev.xselection.property = prop
+        else:
+            ev.xselection.property = 0
+
+        libX11.XSendEvent(self.dpy, req.requestor, 0, 0, ctypes.byref(ev))
+        libX11.XFlush(self.dpy)
+
+    def _handle_client_message(self, cm: XClientMessageEvent):
+        if cm.message_type == self.a_xconnect:
+            client_win = cm.data.l[0] & 0xFFFFFFFF
+            ims_win = libX11.XCreateSimpleWindow(
+                self.dpy, self.root, 0, 0, 1, 1, 0, 0, 0
+            )
+            libX11.XSelectInput(self.dpy, ims_win, PropertyChangeMask)
+            libX11.XSelectInput(self.dpy, client_win, StructureNotifyMask)
+            client = XimClient(client_win, ims_win)
+            self.clients_by_ims[ims_win] = client
+            self.clients_by_comm[client_win] = client
+
+            reply = XEvent()
+            reply.xclient.type = ClientMessage
+            reply.xclient.display = self.dpy
+            reply.xclient.window = client_win
+            reply.xclient.message_type = self.a_xconnect
+            reply.xclient.format = 32
+            reply.xclient.data.l[0] = ims_win
+            reply.xclient.data.l[1] = 0
+            reply.xclient.data.l[2] = 0
+            reply.xclient.data.l[3] = 0
+            reply.xclient.data.l[4] = 0
+            libX11.XSendEvent(self.dpy, client_win, 0, 0, ctypes.byref(reply))
+            libX11.XFlush(self.dpy)
+            log.debug("XIM client connected: client_win=0x%x ims_win=0x%x", client_win, ims_win)
+            return
+
+        if cm.message_type not in (self.a_protocol, self.a_moredata):
+            return
+
+        client = self.clients_by_ims.get(cm.window)
+        if not client:
+            return
+
+        chunk = self._read_xim_transport(cm)
+        if not chunk:
+            return
+
+        if cm.message_type == self.a_moredata:
+            client.more_buf.extend(chunk)
+            return
+
+        if client.more_buf:
+            client.more_buf.extend(chunk)
+            pkt = bytes(client.more_buf)
+            client.more_buf.clear()
+        else:
+            pkt = chunk
+
+        self._handle_xim_packet(client, pkt)
+
+    def _read_xim_transport(self, cm: XClientMessageEvent) -> bytes:
+        if cm.format == 8:
+            return bytes(cm.data.b)
+        if cm.format == 32:
+            length = cm.data.l[0] & 0xFFFFFFFF
+            prop_atom = cm.data.l[1] & 0xFFFFFFFF
+            actual_type = c_ulong(0)
+            actual_fmt = c_int(0)
+            nitems = c_ulong(0)
+            bytes_after = c_ulong(0)
+            prop_ptr = ctypes.POINTER(c_ubyte)()
+            rc = libX11.XGetWindowProperty(
+                self.dpy,
+                cm.window,
+                prop_atom,
+                0,
+                max(1024, (length + 3) // 4 + 16),
+                1,  # delete=True
+                AnyPropertyType,
+                ctypes.byref(actual_type),
+                ctypes.byref(actual_fmt),
+                ctypes.byref(nitems),
+                ctypes.byref(bytes_after),
+                ctypes.byref(prop_ptr),
+            )
+            if rc == 0 and prop_ptr:
+                nbytes = nitems.value * (actual_fmt.value // 8)
+                data = ctypes.string_at(prop_ptr, nbytes)
+                libX11.XFree(prop_ptr)
+                return data
+            if prop_ptr:
+                libX11.XFree(prop_ptr)
+        return b""
+
+    def _send_xim_packet(self, client: XimClient, major: int, minor: int, body: bytes):
+        body = pad4(body)
+        hdr = struct.pack(f"{client.endian}BBH", major, minor, len(body) // 4)
+        pkt = hdr + body
+
+        ev = XEvent()
+        ev.xclient.type = ClientMessage
+        ev.xclient.display = self.dpy
+        ev.xclient.window = client.client_win
+        ev.xclient.message_type = self.a_protocol
+
+        if len(pkt) <= 20:
+            ev.xclient.format = 8
+            padded = pkt + b"\x00" * (20 - len(pkt))
+            ctypes.memmove(ev.xclient.data.b, padded, 20)
+        else:
+            client.prop_seq += 1
+            prop_name = f"_XIM_MALIIT_{client.prop_seq & 0xFFFF}".encode("ascii")
+            prop_atom = self._intern(prop_name)
+            buf = ctypes.create_string_buffer(pkt, len(pkt))
+            libX11.XChangeProperty(
+                self.dpy,
+                client.client_win,
+                prop_atom,
+                XA_STRING,
+                8,
+                PropModeAppend,
+                buf,
+                len(pkt),
+            )
+            ev.xclient.format = 32
+            ev.xclient.data.l[0] = len(pkt)
+            ev.xclient.data.l[1] = prop_atom
+            ev.xclient.data.l[2] = 0
+            ev.xclient.data.l[3] = 0
+            ev.xclient.data.l[4] = 0
+
+        libX11.XSendEvent(self.dpy, client.client_win, 0, 0, ctypes.byref(ev))
+        libX11.XFlush(self.dpy)
+
+    def _handle_xim_packet(self, client: XimClient, pkt: bytes):
+        if len(pkt) < 4:
+            return
+        major = pkt[0]
+        if major == XIM_CONNECT and len(pkt) >= 8:
+            byte_order = pkt[4]
+            client.endian = ">" if byte_order == 0x42 else "<"
+            body = struct.pack(f"{client.endian}HH", 1, 0)
+            self._send_xim_packet(client, XIM_CONNECT_REPLY, 0, body)
+            return
+
+        e = client.endian
+        _maj, _min, length_words = struct.unpack_from(f"{e}BBH", pkt, 0)
+        body = pkt[4 : 4 + length_words * 4]
+
+        if major == XIM_DISCONNECT:
+            self._send_xim_packet(client, XIM_DISCONNECT_REPLY, 0, b"")
+            self.clients_by_ims.pop(client.ims_win, None)
+            self.clients_by_comm.pop(client.client_win, None)
+            if self.active_target and self.active_target[0] is client:
+                self.active_target = None
+                self._schedule_hide()
+            libX11.XDestroyWindow(self.dpy, client.ims_win)
+            libX11.XFlush(self.dpy)
+
+        elif major == XIM_OPEN:
+            im_id = self.next_im_id
+            self.next_im_id = (self.next_im_id % 0xFFFE) + 1
+            client.ims[im_id] = set()
+
+            im_attr_bytes = b"".join(
+                pad4(struct.pack(f"{e}HHH", aid, atype, len(aname)) + aname)
+                for aid, atype, aname in IM_ATTRS
+            )
+            ic_attr_bytes = b"".join(
+                pad4(struct.pack(f"{e}HHH", aid, atype, len(aname)) + aname)
+                for aid, atype, aname in IC_ATTRS
+            )
+            reply = (
+                struct.pack(f"{e}HH", im_id, len(im_attr_bytes))
+                + im_attr_bytes
+                + struct.pack(f"{e}HH", len(ic_attr_bytes), 0)
+                + ic_attr_bytes
+            )
+            self._send_xim_packet(client, XIM_OPEN_REPLY, 0, reply)
+
+        elif major == XIM_CLOSE and len(body) >= 2:
+            (im_id,) = struct.unpack_from(f"{e}H", body, 0)
+            client.ims.pop(im_id, None)
+            if self.active_target and self.active_target[0] is client and self.active_target[1] == im_id:
+                self.active_target = None
+                self._schedule_hide()
+            self._send_xim_packet(client, XIM_CLOSE_REPLY, 0, struct.pack(f"{e}HH", im_id, 0))
+
+        elif major == XIM_QUERY_EXTENSION and len(body) >= 2:
+            (im_id,) = struct.unpack_from(f"{e}H", body, 0)
+            self._send_xim_packet(client, XIM_QUERY_EXTENSION_REPLY, 0, struct.pack(f"{e}HH", im_id, 0))
+
+        elif major == XIM_ENCODING_NEGOTIATION and len(body) >= 4:
+            im_id, enc_len = struct.unpack_from(f"{e}HH", body, 0)
+            chosen_idx = 0
+            pos = 4
+            idx = 0
+            end = min(len(body), 4 + enc_len)
+            while pos < end:
+                slen = body[pos]
+                pos += 1
+                enc_name = body[pos : pos + slen]
+                pos += slen
+                if enc_name == b"COMPOUND_TEXT":
+                    chosen_idx = idx
+                    break
+                idx += 1
+            # category=0 (NameCategory), index=chosen_idx
+            reply = struct.pack(f"{e}HHhH", im_id, 0, chosen_idx, 0)
+            self._send_xim_packet(client, XIM_ENCODING_NEGOTIATION_REPLY, 0, reply)
+
+        elif major == XIM_GET_IM_VALUES and len(body) >= 4:
+            im_id, ids_len = struct.unpack_from(f"{e}HH", body, 0)
+            attr_out = bytearray()
+            for off in range(4, min(len(body), 4 + ids_len), 2):
+                (aid,) = struct.unpack_from(f"{e}H", body, off)
+                if aid == 0:  # queryInputStyle
+                    # Advertise XIMPreeditPosition first so GTK3 im-xim enables
+                    # cursor/spotLocation tracking (XIM_SET_IC_VALUES) on every
+                    # tap inside focused contenteditable fields (e.g. Telegram Web).
+                    styles = [
+                        XIMPreeditPosition | XIMStatusNothing,
+                        XIMPreeditNothing | XIMStatusNothing,
+                    ]
+                    val = struct.pack(f"{e}HH", len(styles), 0) + b"".join(
+                        struct.pack(f"{e}I", s) for s in styles
+                    )
+                    attr_out.extend(pad4(struct.pack(f"{e}HH", aid, len(val)) + val))
+            reply = struct.pack(f"{e}HH", im_id, len(attr_out)) + bytes(attr_out)
+            self._send_xim_packet(client, XIM_GET_IM_VALUES_REPLY, 0, reply)
+
+        elif major == XIM_SET_IM_VALUES and len(body) >= 2:
+            (im_id,) = struct.unpack_from(f"{e}H", body, 0)
+            self._send_xim_packet(client, XIM_SET_IM_VALUES_REPLY, 0, struct.pack(f"{e}HH", im_id, 0))
+
+        elif major == XIM_CREATE_IC and len(body) >= 2:
+            (im_id,) = struct.unpack_from(f"{e}H", body, 0)
+            ic_id = self.next_ic_id
+            self.next_ic_id = (self.next_ic_id % 0xFFFE) + 1
+            client.ims.setdefault(im_id, set()).add(ic_id)
+            fwin = self._extract_focus_window(e, body, offset=4)
+            if fwin:
+                client.focus_win = fwin
+            log.info("XIM_CREATE_IC (im=%d ic=%d focus_win=0x%x)", im_id, ic_id, client.focus_win)
+            self._send_xim_packet(client, XIM_CREATE_IC_REPLY, 0, struct.pack(f"{e}HH", im_id, ic_id))
+            # Forward mask = 0 so physical keyboards pass directly to the app without interception
+            self._send_xim_packet(
+                client, XIM_SET_EVENT_MASK, 0, struct.pack(f"{e}HHII", im_id, ic_id, 0, 0)
+            )
+
+        elif major == XIM_DESTROY_IC and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            if im_id in client.ims:
+                client.ims[im_id].discard(ic_id)
+            if self.active_target == (client, im_id, ic_id):
+                self.active_target = None
+                self._schedule_hide()
+            self._send_xim_packet(client, XIM_DESTROY_IC_REPLY, 0, struct.pack(f"{e}HH", im_id, ic_id))
+
+        elif major == XIM_SET_IC_VALUES and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            self._send_xim_packet(client, XIM_SET_IC_VALUES_REPLY, 0, struct.pack(f"{e}HH", im_id, ic_id))
+            fwin = self._extract_focus_window(e, body, offset=8)
+            if fwin:
+                client.focus_win = fwin
+            # If user manually dismissed Maliit and then taps an input field again
+            # (or switches between contenteditable fields in Telegram Web), GTK3
+            # updates spotLocation via XIM_SET_IC_VALUES without re-sending
+            # XIM_SET_IC_FOCUS. Re-show Maliit if cooldown elapsed.
+            spot = self._extract_spot_location(e, body)
+            if spot is not None:
+                now = time.monotonic()
+                if (
+                    not self.maliit._shown
+                    and (now - self.last_im_hide_ts) > 0.35
+                    and (now - self.last_unset_focus_ts) > 0.35
+                ):
+                    self._cancel_hide()
+                    self.active_target = (client, im_id, ic_id)
+                    log.info("XIM_SET_IC_VALUES spotLocation=%s (im=%d ic=%d) -> show Maliit", spot, im_id, ic_id)
+                    self.maliit.show()
+
+        elif major == XIM_GET_IC_VALUES and len(body) >= 6:
+            im_id, ic_id, ids_len = struct.unpack_from(f"{e}HHH", body, 0)
+            attr_out = bytearray()
+            for off in range(6, min(len(body), 6 + ids_len), 2):
+                (aid,) = struct.unpack_from(f"{e}H", body, off)
+                if aid == 0:  # inputStyle
+                    val = struct.pack(f"{e}I", XIMPreeditPosition | XIMStatusNothing)
+                    attr_out.extend(pad4(struct.pack(f"{e}HH", aid, len(val)) + val))
+                elif aid == 3:  # filterEvents
+                    val = struct.pack(f"{e}I", 0)
+                    attr_out.extend(pad4(struct.pack(f"{e}HH", aid, len(val)) + val))
+            reply = struct.pack(f"{e}HHHH", im_id, ic_id, len(attr_out), 0) + bytes(attr_out)
+            self._send_xim_packet(client, XIM_GET_IC_VALUES_REPLY, 0, reply)
+
+        elif major == XIM_SET_IC_FOCUS and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            self._cancel_hide()
+            self.active_target = (client, im_id, ic_id)
+            log.info("XIM_SET_IC_FOCUS (im=%d ic=%d) -> show Maliit", im_id, ic_id)
+            self.maliit.show()
+
+        elif major == XIM_UNSET_IC_FOCUS and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            self.last_unset_focus_ts = time.monotonic()
+            if self.active_target == (client, im_id, ic_id):
+                self.active_target = None
+                log.info("XIM_UNSET_IC_FOCUS (im=%d ic=%d) -> schedule hide Maliit", im_id, ic_id)
+                self._schedule_hide()
+
+        elif major == XIM_RESET_IC and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            self.maliit.reset()
+            self._send_xim_packet(client, XIM_RESET_IC_REPLY, 0, struct.pack(f"{e}HHH", im_id, ic_id, 0))
+            # Firefox sends XIM_RESET_IC when moving caret/focus between editable
+            # DOM elements (e.g. Telegram Web caption <-> Message) without sending
+            # a new XIM_SET_IC_FOCUS. Re-show Maliit if it was hidden.
+            if (
+                self.active_target == (client, im_id, ic_id)
+                and not self.maliit._shown
+                and (time.monotonic() - self.last_im_hide_ts) > 0.4
+            ):
+                self._cancel_hide()
+                log.info("XIM_RESET_IC (im=%d ic=%d) -> re-show Maliit", im_id, ic_id)
+                self.maliit.show()
+
+        elif major == XIM_SYNC and len(body) >= 4:
+            im_id, ic_id = struct.unpack_from(f"{e}HH", body, 0)
+            self._send_xim_packet(client, XIM_SYNC_REPLY, 0, struct.pack(f"{e}HH", im_id, ic_id))
+
+        elif major == XIM_FORWARD_EVENT and len(body) >= 4:
+            # Should not happen since forward_event_mask=0; bounce back safely if received
+            self._send_xim_packet(client, XIM_FORWARD_EVENT, 0, body)
+
+    def _extract_focus_window(self, e: str, body: bytes, offset: int) -> int:
+        if len(body) < offset:
+            return 0
+        if offset == 4:
+            # XIM_CREATE_IC: im_id(2), attr_len(2), attrs...
+            _, attr_len = struct.unpack_from(f"{e}HH", body, 0)
+        else:
+            # XIM_SET_IC_VALUES: im_id(2), ic_id(2), attr_len(2), pad(2), attrs...
+            _, _, attr_len, _ = struct.unpack_from(f"{e}HHHH", body, 0)
+        pos = offset
+        end = min(len(body), offset + attr_len)
+        found = 0
+        while pos + 4 <= end:
+            aid, vlen = struct.unpack_from(f"{e}HH", body, pos)
+            pos += 4
+            if aid in (1, 2) and vlen >= 4 and pos + 4 <= end:  # clientWindow / focusWindow
+                (win,) = struct.unpack_from(f"{e}I", body, pos)
+                if win:
+                    found = win
+                    if aid == 2:
+                        return win
+            pos += (vlen + 3) & ~3
+        return found
+
+    def _extract_spot_location(self, e: str, body: bytes):
+        if len(body) < 8:
+            return None
+        _, _, attr_len, _ = struct.unpack_from(f"{e}HHHH", body, 0)
+        pos = 8
+        end = min(len(body), 8 + attr_len)
+        while pos + 4 <= end:
+            aid, vlen = struct.unpack_from(f"{e}HH", body, pos)
+            pos += 4
+            val_end = min(end, pos + vlen)
+            if aid == 6 and vlen >= 4 and pos + 4 <= val_end:  # spotLocation (XPoint: hh)
+                return struct.unpack_from(f"{e}hh", body, pos)
+            if aid == 4:  # preeditAttributes (nested)
+                npos = pos
+                while npos + 4 <= val_end:
+                    naid, nvlen = struct.unpack_from(f"{e}HH", body, npos)
+                    npos += 4
+                    if naid == 6 and nvlen >= 4 and npos + 4 <= val_end:
+                        return struct.unpack_from(f"{e}hh", body, npos)
+                    npos += (nvlen + 3) & ~3
+            pos += (vlen + 3) & ~3
+        return None
+
+    def _cancel_hide(self):
+        if self.hide_timer_id:
+            GLib.source_remove(self.hide_timer_id)
+            self.hide_timer_id = 0
+
+    def _schedule_hide(self):
+        self._cancel_hide()
+        self.hide_timer_id = GLib.timeout_add(150, self._do_hide)
+
+    def _do_hide(self):
+        self.hide_timer_id = 0
+        if self.active_target is None:
+            self.maliit.hide()
+        return False
+
+    # -----------------------------------------------------------------------
+    # Maliit -> X11/XIM Callbacks
+    # -----------------------------------------------------------------------
+    def _handle_maliit_commit(self, text: str):
+        if not self.dpy or not self.active_target:
+            return
+        client, im_id, ic_id = self.active_target
+        e = client.endian
+        ct = encode_compound_text(text)
+        body = struct.pack(f"{e}HHHH", im_id, ic_id, XimLookupChars, len(ct)) + ct
+        self._send_xim_packet(client, XIM_COMMIT, 0, body)
+
+    def _handle_maliit_key(self, key_type: int, key_code: int, _modifiers: int, text: str):
+        if not self.dpy:
+            return
+        # Qt::KeyPress = 6, Qt::KeyRelease = 7
+        is_press = key_type == 6
+        is_release = key_type == 7
+        if not (is_press or is_release):
+            return
+
+        keysym = QT_TO_KEYSYM.get(key_code)
+        if keysym is not None:
+            keycode = libX11.XKeysymToKeycode(self.dpy, keysym)
+            if keycode:
+                libXtst.XTestFakeKeyEvent(self.dpy, keycode, 1 if is_press else 0, 0)
+                libX11.XFlush(self.dpy)
+            return
+
+        # Fallback for printable characters sent via keyEvent instead of commitString
+        if is_press and text:
+            self._handle_maliit_commit(text)
+
+    def _handle_maliit_hide(self):
+        # User swiped down or tapped hide on Maliit keyboard manually
+        log.info("Maliit imInitiatedHide (active_target=%s)", self.active_target is not None)
+        self.last_im_hide_ts = time.monotonic()
+
+    def run(self):
+        loop = GLib.MainLoop()
+
+        def _poll_connections():
+            if self.dpy is None:
+                self.try_connect_x11()
+            self.maliit.ensure_connected()
+            return True
+
+        self.try_connect_x11()
+        self.maliit.ensure_connected()
+
+        def _reannounce_xim():
+            if self.dpy and not self.clients_by_comm:
+                self._register_xim_servers_prop()
+                libX11.XFlush(self.dpy)
+            return False
+
+        GLib.timeout_add(1500, _reannounce_xim)
+        GLib.timeout_add_seconds(1, _poll_connections)
+
+        def _sig_handler(_signum, _frame):
+            self.maliit.hide()
+            loop.quit()
+
+        signal.signal(signal.SIGINT, _sig_handler)
+        signal.signal(signal.SIGTERM, _sig_handler)
+        loop.run()
+
+
+if __name__ == "__main__":
+    XimBridgeServer().run()

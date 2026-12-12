@@ -1,0 +1,12 @@
+[Unit]
+Description=Maliit XIM Bridge for XWayland and Snap Apps
+After=graphical-session.target maliit-server.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/maliit-xim-bridge
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
