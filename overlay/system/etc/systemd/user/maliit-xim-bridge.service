@@ -1,6 +1,6 @@
 [Unit]
 Description=Maliit XIM Bridge for XWayland and Snap Apps
-After=graphical-session.target maliit-server.service
+After=graphical-session.target lomiri.service maliit-server.service
 
 [Service]
 Type=simple

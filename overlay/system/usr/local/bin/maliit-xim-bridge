@@ -487,6 +487,7 @@ class MaliitClient:
         self._node_info = Gio.DBusNodeInfo.new_for_xml(INPUTCONTEXT_XML)
         self._shown = False
         self._last_preedit = ""
+        self._ever_connected = False
 
     def ensure_connected(self) -> bool:
         if self._conn is not None and not self._conn.is_closed():
@@ -522,10 +523,14 @@ class MaliitClient:
             )
             conn.connect("closed", self._on_closed)
             self._conn = conn
+            self._ever_connected = True
             log.info("Connected to maliit-server at %s", addr)
             return True
         except Exception as exc:
-            log.warning("Failed to connect to maliit-server: %s", exc)
+            if self._ever_connected:
+                log.warning("Failed to connect to maliit-server: %s", exc)
+            else:
+                log.debug("Waiting for maliit-server: %s", exc)
             return False
 
     def _on_closed(self, _conn, _remote_peer_vanished, _err):
@@ -668,41 +673,37 @@ class XimBridgeServer:
             on_hide=self._handle_maliit_hide,
         )
 
-    def _detect_display(self):
-        candidates = []
-        env_d = os.environ.get("DISPLAY")
-        if env_d:
-            candidates.append(env_d)
-        try:
-            out = subprocess.check_output(
-                ["systemctl", "--user", "show-environment"],
-                text=True,
-                stderr=subprocess.DEVNULL,
-                timeout=2,
-            )
-            for line in out.splitlines():
-                if line.startswith("DISPLAY="):
-                    val = line.split("=", 1)[1].strip()
-                    if val and val not in candidates:
-                        candidates.insert(0, val)
-        except Exception:
-            pass
-        # Fall back to newest socket in /tmp/.X11-unix/X*
-        socks = sorted(
-            glob.glob("/tmp/.X11-unix/X*"),
-            key=lambda p: os.path.getmtime(p),
-            reverse=True,
-        )
-        for s in socks:
-            name = ":" + os.path.basename(s)[1:]
-            if name not in candidates:
-                candidates.append(name)
-        return candidates
+    def _find_running_xwayland_displays(self):
+        """Return active Xwayland display names (e.g. [':0']) ONLY when an
+        Xwayland process is already running. Never connect to a socket-activated
+        /tmp/.X11-unix/X* socket before a real X11 app spawns Xwayland, because
+        prematurely triggering Xwayland during early Lomiri boot breaks Mir XWM
+        surface attachment for Firefox/Chromium."""
+        displays = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/comm", "r", encoding="ascii", errors="ignore") as f:
+                    if f.read().strip() != "Xwayland":
+                        continue
+                with open(f"/proc/{entry}/cmdline", "rb") as f:
+                    argv = [a.decode("ascii", "ignore") for a in f.read().split(b"\x00") if a]
+            except OSError:
+                continue
+            disp = None
+            for arg in argv[1:]:
+                if arg.startswith(":") and arg[1:].isdigit():
+                    disp = arg
+                    break
+            if disp and disp not in displays:
+                displays.append(disp)
+        return displays
 
     def try_connect_x11(self) -> bool:
         if self.dpy:
             return True
-        for disp in self._detect_display():
+        for disp in self._find_running_xwayland_displays():
             dpy = libX11.XOpenDisplay(disp.encode("ascii"))
             if dpy:
                 self._init_x11(dpy, disp)
@@ -1400,23 +1401,25 @@ class XimBridgeServer:
     def run(self):
         loop = GLib.MainLoop()
 
-        def _poll_connections():
-            if self.dpy is None:
-                self.try_connect_x11()
-            self.maliit.ensure_connected()
-            return True
-
-        self.try_connect_x11()
-        self.maliit.ensure_connected()
-
         def _reannounce_xim():
             if self.dpy and not self.clients_by_comm:
                 self._register_xim_servers_prop()
                 libX11.XFlush(self.dpy)
             return False
 
-        GLib.timeout_add(1500, _reannounce_xim)
-        GLib.timeout_add_seconds(1, _poll_connections)
+        def _poll_connections():
+            was_disconnected = self.dpy is None
+            if was_disconnected and self.try_connect_x11():
+                # Re-announce XIM_SERVERS shortly after attaching to freshly
+                # spawned Xwayland so already-starting GTK apps pick us up.
+                GLib.timeout_add(1200, _reannounce_xim)
+            self.maliit.ensure_connected()
+            return True
+
+        if self.try_connect_x11():
+            GLib.timeout_add(1200, _reannounce_xim)
+        self.maliit.ensure_connected()
+        GLib.timeout_add(500, _poll_connections)
 
         def _sig_handler(_signum, _frame):
             self.maliit.hide()
