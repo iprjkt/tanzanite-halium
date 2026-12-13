@@ -114,6 +114,51 @@ extract_kernel_ver() {
   return 1
 }
 
+# Wait indefinitely (no countdown) for Volume UP or Volume DOWN press across all input devices
+# (MediaTek MT6789 splits volume keys across mtk-pmic-keys and mtk-kpd).
+wait_vol_key() {
+  local fifo="$WORK/kpd.fifo"
+  local ge_pid=""
+  local result=""
+  local line=""
+
+  if ! command -v getevent >/dev/null 2>&1; then
+    return 1
+  fi
+
+  rm -f "$fifo"
+  mkfifo "$fifo" 2>/dev/null || "$BB" mkfifo "$fifo" 2>/dev/null || return 1
+
+  # Brief pause to avoid catching trailing key events from earlier prompts
+  "$BB" usleep 300000 2>/dev/null || sleep 1
+
+  getevent > "$fifo" 2>/dev/null &
+  ge_pid=$!
+
+  while IFS= read -r line; do
+    case "$line" in
+      *"0001 0073 00000001"*)
+        result="UP"
+        break
+        ;;
+      *"0001 0072 00000001"*)
+        result="DOWN"
+        break
+        ;;
+    esac
+  done < "$fifo"
+
+  kill -9 "$ge_pid" 2>/dev/null || true
+  wait "$ge_pid" 2>/dev/null || true
+  rm -f "$fifo"
+
+  if [ -n "$result" ]; then
+    echo "$result"
+    return 0
+  fi
+  return 1
+}
+
 # 1. Detect Active Slot Dynamically
 SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
 if [ -z "$SLOT" ]; then
@@ -693,55 +738,56 @@ if [ -e "$USERDATA_PART" ]; then
       IS_ROOTFS_INSTALLED=1
     fi
 
-    # Interactive prompt if an existing rootfs is found (defaults to Direct Update without wiping rootfs)
+    # Interactive prompt if an existing rootfs is found (no countdown; waits for user choice)
     if [ "$IS_ROOTFS_INSTALLED" -eq 1 ] && [ "$DO_CLEAN_INSTALL" -eq 0 ]; then
       if [ -f "/data/.update" ] || [ -f "/data/ubuntu/.update" ] || [ -f "/sdcard/.update" ]; then
         ui_print "[+] Direct update flag detected (.update). Preserving /data/ubuntu rootfs."
         DO_CLEAN_INSTALL=0
       else
         ui_print "=============================================="
-        ui_print " Ubuntu Touch Direct Update Selection "
+        ui_print " Ubuntu Touch Installation Mode Selection "
         ui_print "=============================================="
         ui_print "[*] Existing Ubuntu Touch installation detected in /data/ubuntu."
-        ui_print "[?] Choose installation mode (Default: DIRECT UPDATE in 5s):"
-        ui_print "    -> DIRECT UPDATE: Preserves /data/ubuntu (keeps apps, personal files & data)."
-        ui_print "                      Updates Halium kernel, bootloader, and device system overlay."
-        ui_print "    -> CLEAN INSTALL: Wipes /data/ubuntu and performs a fresh rootfs extraction."
+        ui_print "[?] Choose installation mode (waiting for Volume key, no timeout):"
+        ui_print "    -> Volume UP   : CLEAN INSTALL"
+        ui_print "                     Wipes /data/ubuntu, /data/user-data (/home/phablet),"
+        ui_print "                     /data/system-data, and /data/android-data."
+        ui_print "                     (Preserves /data/media and Android dual-boot data)"
+        ui_print "    -> Volume DOWN : DIRECT UPDATE"
+        ui_print "                     Preserves /data/ubuntu and /home/phablet user data."
+        ui_print "                     Updates Halium kernel, bootloader, and system overlay."
         ui_print ""
-        ui_print "    -> Press Volume UP within 5s for CLEAN INSTALL (Wipe /data/ubuntu)"
-        ui_print "    -> Press Volume DOWN or wait 5s for DIRECT UPDATE (Preserve rootfs)"
+        ui_print "[*] Waiting for Volume UP (Clean Install) or Volume DOWN (Direct Update)..."
 
-        KEY_PRESSED=""
-        if [ -n "$KPD_DEV" ] && [ -e "$KPD_DEV" ] && which getevent >/dev/null 2>&1; then
-          EV_DATA=$("$BB" timeout 5 getevent -c 2 "$KPD_DEV" 2>/dev/null || true)
-          case "$EV_DATA" in
-            *0073*|*0001*0073*) KEY_PRESSED="UP" ;;
-            *0072*|*0001*0072*) KEY_PRESSED="DOWN" ;;
-          esac
-        else
-          "$BB" sleep 5 2>/dev/null || sleep 5
-        fi
+        KEY_PRESSED=$(wait_vol_key || true)
 
         if [ "$KEY_PRESSED" = "UP" ]; then
-          ui_print "[!] Volume UP pressed: Clean install selected."
+          ui_print "[!] Volume UP pressed: CLEAN INSTALL selected."
           DO_CLEAN_INSTALL=1
+        elif [ "$KEY_PRESSED" = "DOWN" ]; then
+          ui_print "[+] Volume DOWN pressed: DIRECT UPDATE selected (preserving rootfs & /home/phablet)."
+          DO_CLEAN_INSTALL=0
         else
-          ui_print "[+] Direct update selected: Preserving /data/ubuntu rootfs & user data."
+          ui_print "[!] getevent unavailable; defaulting safely to DIRECT UPDATE (preserving data)."
           DO_CLEAN_INSTALL=0
         fi
       fi
     fi
 
     if [ "$DO_CLEAN_INSTALL" -eq 1 ]; then
-      ui_print "[*] Removing existing /data/ubuntu rootfs for clean install..."
-      rm -rf /data/ubuntu
-      mkdir -p /data/ubuntu
+      ui_print "[*] Clean install: wiping Ubuntu Touch rootfs and user data..."
+      ui_print "    - Removing /data/ubuntu (rootfs)"
+      ui_print "    - Removing /data/user-data (/home/phablet)"
+      ui_print "    - Removing /data/system-data (persistent system configs, snaps, extrausers)"
+      ui_print "    - Removing /data/android-data (Halium LXC container data)"
+      rm -rf /data/ubuntu /data/user-data /data/system-data /data/android-data
+      mkdir -p /data/ubuntu /data/user-data /data/system-data
       rm -f /data/.clean_install /data/ubuntu/.clean_install /sdcard/.clean_install 2>/dev/null || true
       ui_print "[*] Extracting ubuntu-touch-hybris-rootfs-arm64.tar.gz to /data/ubuntu..."
       unzip -p "$ZIPFILE" "ubuntu-touch-hybris-rootfs-arm64.tar.gz" | "$BB" tar --numeric-owner -xzpf - -C /data/ubuntu/
     else
       if [ "$IS_ROOTFS_INSTALLED" -eq 1 ]; then
-        ui_print "[*] Preserving existing /data/ubuntu rootfs (user data, configs, packages kept intact)."
+        ui_print "[*] Preserving existing /data/ubuntu rootfs and /data/user-data (/home/phablet)."
         ui_print "[*] Proceeding with direct update of device overlay, kernel, and configs..."
       else
         ui_print "[*] Fresh install: Extracting ubuntu-touch-hybris-rootfs-arm64.tar.gz to /data/ubuntu..."
@@ -780,7 +826,7 @@ if [ -e "$USERDATA_PART" ]; then
     ln -sf ubuntu /data/halium-rootfs 2>/dev/null || true
 
     [ -d "/data/ubuntu/usr" ] && [ -d "/data/ubuntu/etc" ] && [ -s "/data/ubuntu/var/lib/lxc/android/android-rootfs.img" ] || abort "Rootfs extraction verification failed!"
-    if [ "$IS_ROOTFS_INSTALLED" -eq 1 ]; then
+    if [ "$IS_ROOTFS_INSTALLED" -eq 1 ] && [ "$DO_CLEAN_INSTALL" -eq 0 ]; then
       ui_print "[+] Ubuntu Touch rootfs updated with latest device overlay!"
     else
       ui_print "[+] Ubuntu Touch rootfs, Android LXC container & device overlay extracted to /data/ubuntu!"
@@ -801,8 +847,35 @@ if [ -e "$USERDATA_PART" ]; then
     mkdir -p /data/ubuntu/etc/apt/apt.conf.d
     echo 'APT::Sandbox::User "root";' > /data/ubuntu/etc/apt/apt.conf.d/90-android-sandbox.conf
     mkdir -p /data/ubuntu/etc/sudoers.d
-    echo 'phablet ALL=(ALL) NOPASSWD: /usr/bin/boot-to-android' > /data/ubuntu/etc/sudoers.d/99-boot-to-android
-    chmod 440 /data/ubuntu/etc/sudoers.d/99-boot-to-android
+    chown 0:0 /data/ubuntu/etc/sudoers /data/ubuntu/etc/sudoers.d 2>/dev/null || true
+    chmod 440 /data/ubuntu/etc/sudoers 2>/dev/null || true
+    chmod 755 /data/ubuntu/etc/sudoers.d
+    echo 'phablet ALL=(ALL:ALL) NOPASSWD: ALL' > /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    chown 0:0 /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    chmod 440 /data/ubuntu/etc/sudoers.d/99-phablet-nopasswd
+    if [ -f /data/ubuntu/etc/sudoers.d/phablet_nopasswd ]; then
+      chown 0:0 /data/ubuntu/etc/sudoers.d/phablet_nopasswd
+      chmod 440 /data/ubuntu/etc/sudoers.d/phablet_nopasswd
+    fi
+    rm -f /data/ubuntu/etc/sudoers.d/99-boot-to-android
+    chown 0:0 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
+    chmod 4755 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
+
+    # Pre-populate /data/system-data/var/lib/extrausers from base rootfs if missing or 0-byte
+    # (prevents ext4 delayed-allocation 0-byte passwd/shadow on first boot)
+    EXTRA_SRC="/data/ubuntu/var/lib/extrausers"
+    EXTRA_DST="/data/system-data/var/lib/extrausers"
+    if [ -s "$EXTRA_SRC/passwd" ] && [ ! -s "$EXTRA_DST/passwd" ]; then
+      ui_print "[*] Pre-populating /data/system-data/var/lib/extrausers..."
+      mkdir -p "$EXTRA_DST"
+      cp -af "$EXTRA_SRC"/. "$EXTRA_DST"/
+      chown 0:0 "$EXTRA_DST" "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
+      chmod 755 "$EXTRA_DST" 2>/dev/null || true
+      chmod 644 "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
+      chown 0:42 "$EXTRA_DST/shadow" "$EXTRA_DST/gshadow" 2>/dev/null || true
+      chmod 640 "$EXTRA_DST/shadow" "$EXTRA_DST/gshadow" 2>/dev/null || true
+      sync
+    fi
 
     # Ensure /data/media/0 has proper 2770 media_rw setgid permissions
     chown -R 1023:1023 /data/media 2>/dev/null || true
