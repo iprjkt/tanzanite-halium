@@ -2,7 +2,7 @@
   "policies": {
     "Preferences": {
       "layout.css.devPixelsPerPx": {
-        "Value": "2.2",
+        "Value": "1.65",
         "Status": "default"
       },
       "gfx.webrender.software": {

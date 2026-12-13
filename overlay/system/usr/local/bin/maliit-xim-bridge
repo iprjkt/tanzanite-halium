@@ -84,12 +84,15 @@ XIMStatusNothing = 0x0400
 
 # X11 event constants
 DestroyNotify = 17
+MapNotify = 19
+ConfigureNotify = 22
 SelectionRequest = 30
 SelectionNotify = 31
 ClientMessage = 33
 GenericEvent = 35
 PropertyChangeMask = 1 << 22
 StructureNotifyMask = 1 << 17
+SubstructureNotifyMask = 1 << 19
 CurrentTime = 0
 RevertToPointerRoot = 1
 IsViewable = 2
@@ -219,6 +222,36 @@ class XDestroyWindowEvent(ctypes.Structure):
     ]
 
 
+class XMapEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("event", c_ulong),
+        ("window", c_ulong),
+        ("override_redirect", c_int),
+    ]
+
+
+class XConfigureEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", c_int),
+        ("serial", c_ulong),
+        ("send_event", c_int),
+        ("display", c_void_p),
+        ("event", c_ulong),
+        ("window", c_ulong),
+        ("x", c_int),
+        ("y", c_int),
+        ("width", c_int),
+        ("height", c_int),
+        ("border_width", c_int),
+        ("above", c_ulong),
+        ("override_redirect", c_int),
+    ]
+
+
 class XGenericEventCookie(ctypes.Structure):
     _fields_ = [
         ("type", c_int),
@@ -275,6 +308,8 @@ class XEvent(ctypes.Union):
         ("xselectionrequest", XSelectionRequestEvent),
         ("xselection", XSelectionEvent),
         ("xdestroywindow", XDestroyWindowEvent),
+        ("xmap", XMapEvent),
+        ("xconfigure", XConfigureEvent),
         ("xcookie", XGenericEventCookie),
         ("pad", c_long * 24),
     ]
@@ -346,6 +381,14 @@ libX11.XQueryPointer.argtypes = [
 libX11.XQueryPointer.restype = c_int
 libX11.XGetWindowAttributes.argtypes = [c_void_p, c_ulong, ctypes.POINTER(XWindowAttributes)]
 libX11.XGetWindowAttributes.restype = c_int
+libX11.XMoveWindow.argtypes = [c_void_p, c_ulong, c_int, c_int]
+libX11.XMoveWindow.restype = c_int
+libX11.XDefaultScreen.argtypes = [c_void_p]
+libX11.XDefaultScreen.restype = c_int
+libX11.XDisplayWidth.argtypes = [c_void_p, c_int]
+libX11.XDisplayWidth.restype = c_int
+libX11.XDisplayHeight.argtypes = [c_void_p, c_int]
+libX11.XDisplayHeight.restype = c_int
 libX11.XQueryTree.argtypes = [
     c_void_p, c_ulong, ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
     ctypes.POINTER(ctypes.POINTER(c_ulong)), ctypes.POINTER(c_uint),
@@ -733,6 +776,12 @@ class XimBridgeServer:
         libX11.XSetSelectionOwner(dpy, self.a_server, self.server_win, CurrentTime)
         self._register_xim_servers_prop()
         self._setup_xinput2()
+        # Watch top-level window configure/map events so we can clamp windows
+        # placed at negative X/Y (e.g. Mir XWM centering 2400px landscape windows
+        # at x=-661 on portrait-native 1080px outputs, which causes Xwayland to
+        # clamp left-side touches to x=0 -> massive horizontal misclicks).
+        libX11.XSelectInput(dpy, self.root, SubstructureNotifyMask)
+        self._clamp_all_windows()
         libX11.XFlush(dpy)
 
         fd = libX11.XConnectionNumber(dpy)
@@ -914,6 +963,49 @@ class XimBridgeServer:
             libX11.XFlush(self.dpy)
             log.info("Restored lost X11 InputFocus (was 0x%x) -> 0x%x", focus.value, target)
 
+    def _clamp_window_in_screen(self, win: int):
+        """Keep top-level X11 app windows strictly inside Screen 0 (0..sw, 0..sh)
+        so Xwayland never clamps negative root coordinates (fixing the left-edge
+        horizontal misclick bug caused by Mir XWM centering 2400px windows at x=-661)."""
+        if not self.dpy or not win or win in (self.root, self.server_win) or win in self.clients_by_ims:
+            return
+        attr = XWindowAttributes()
+        if not libX11.XGetWindowAttributes(self.dpy, win, ctypes.byref(attr)):
+            return
+        if attr.override_redirect or attr.map_state != IsViewable:
+            return
+        if attr.width <= 100 or attr.height <= 100:
+            return
+        scr = libX11.XDefaultScreen(self.dpy)
+        sw = libX11.XDisplayWidth(self.dpy, scr)
+        sh = libX11.XDisplayHeight(self.dpy, scr)
+        max_x = max(0, sw - attr.width)
+        max_y = max(0, sh - attr.height)
+        nx = max(0, min(attr.x, max_x))
+        ny = max(0, min(attr.y, max_y))
+        if nx != attr.x or ny != attr.y:
+            libX11.XMoveWindow(self.dpy, win, nx, ny)
+            libX11.XFlush(self.dpy)
+            log.info(
+                "Clamped X11 window 0x%x (%dx%d) from (%d,%d) -> (%d,%d) inside %dx%d",
+                win, attr.width, attr.height, attr.x, attr.y, nx, ny, sw, sh,
+            )
+
+    def _clamp_all_windows(self):
+        if not self.dpy:
+            return
+        r_ret = c_ulong(0)
+        p_ret = c_ulong(0)
+        children_ptr = ctypes.POINTER(c_ulong)()
+        nchildren = c_uint(0)
+        if libX11.XQueryTree(
+            self.dpy, self.root, ctypes.byref(r_ret), ctypes.byref(p_ret),
+            ctypes.byref(children_ptr), ctypes.byref(nchildren),
+        ) and children_ptr:
+            for i in range(nchildren.value):
+                self._clamp_window_in_screen(children_ptr[i])
+            libX11.XFree(children_ptr)
+
     def _dispatch_x11_event(self, ev: XEvent):
         etype = ev.type
         if etype == GenericEvent:
@@ -923,6 +1015,12 @@ class XimBridgeServer:
                 and ev.xcookie.evtype in (XI_RawButtonPress, XI_RawTouchBegin)
             ):
                 self._restore_lost_x11_focus()
+        elif etype == ConfigureNotify:
+            if not ev.xconfigure.override_redirect:
+                self._clamp_window_in_screen(ev.xconfigure.window)
+        elif etype == MapNotify:
+            if not ev.xmap.override_redirect:
+                self._clamp_window_in_screen(ev.xmap.window)
         elif etype == SelectionRequest:
             self._handle_selection_request(ev.xselectionrequest)
         elif etype == ClientMessage:
