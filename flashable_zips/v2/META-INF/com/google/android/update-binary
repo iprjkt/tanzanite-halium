@@ -781,7 +781,7 @@ if [ -e "$USERDATA_PART" ]; then
       ui_print "    - Removing /data/system-data (persistent system configs, snaps, extrausers)"
       ui_print "    - Removing /data/android-data (Halium LXC container data)"
       rm -rf /data/ubuntu /data/user-data /data/system-data /data/android-data
-      mkdir -p /data/ubuntu /data/user-data /data/system-data
+      mkdir -p /data/ubuntu
       rm -f /data/.clean_install /data/ubuntu/.clean_install /sdcard/.clean_install 2>/dev/null || true
       ui_print "[*] Extracting ubuntu-touch-hybris-rootfs-arm64.tar.gz to /data/ubuntu..."
       unzip -p "$ZIPFILE" "ubuntu-touch-hybris-rootfs-arm64.tar.gz" | "$BB" tar --numeric-owner -xzpf - -C /data/ubuntu/
@@ -861,6 +861,20 @@ if [ -e "$USERDATA_PART" ]; then
     chown 0:0 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
     chmod 4755 /data/ubuntu/usr/bin/sudo 2>/dev/null || true
 
+    # Pre-populate /data/user-data/phablet (/home/phablet) from base rootfs on fresh/clean install
+    # (never leave an empty /data/user-data dir, which skips Halium's writable-paths transition
+    # and breaks LightDM autologin + Ubuntu Touch Setup Wizard on first boot).
+    if [ -d "/data/ubuntu/home/phablet" ] && [ ! -d "/data/user-data/phablet" ]; then
+      ui_print "[*] Pre-populating /data/user-data/phablet (/home/phablet)..."
+      mkdir -p /data/user-data
+      chown 0:0 /data/user-data 2>/dev/null || true
+      chmod 755 /data/user-data 2>/dev/null || true
+      "$BB" cp -af /data/ubuntu/home/. /data/user-data/
+      chown -R 32011:32011 /data/user-data/phablet 2>/dev/null || true
+      chmod 750 /data/user-data/phablet 2>/dev/null || true
+      sync
+    fi
+
     # Pre-populate /data/system-data/var/lib/extrausers from base rootfs if missing or 0-byte
     # (prevents ext4 delayed-allocation 0-byte passwd/shadow on first boot)
     EXTRA_SRC="/data/ubuntu/var/lib/extrausers"
@@ -868,7 +882,7 @@ if [ -e "$USERDATA_PART" ]; then
     if [ -s "$EXTRA_SRC/passwd" ] && [ ! -s "$EXTRA_DST/passwd" ]; then
       ui_print "[*] Pre-populating /data/system-data/var/lib/extrausers..."
       mkdir -p "$EXTRA_DST"
-      cp -af "$EXTRA_SRC"/. "$EXTRA_DST"/
+      "$BB" cp -af "$EXTRA_SRC"/. "$EXTRA_DST"/
       chown 0:0 "$EXTRA_DST" "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
       chmod 755 "$EXTRA_DST" 2>/dev/null || true
       chmod 644 "$EXTRA_DST/passwd" "$EXTRA_DST/group" 2>/dev/null || true
