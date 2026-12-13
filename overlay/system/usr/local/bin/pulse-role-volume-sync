@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""
+pulse-role-volume-sync: Sync Lomiri multimedia role volume/mute to apps that
+override PulseAudio's module-stream-restore.id (such as Firefox's libcubeb
+'cubeb-output-v1:Firefox' or Chromium's 'sink-input-by-application-name:*').
+
+On Ubuntu Touch, hardware volume keys and ayatana-indicator-sound control media
+volume exclusively via the 'sink-input-by-media-role:multimedia' entry in
+module-stream-restore. Apps that use a custom stream-restore ID bypass that
+entry and blast audio at 100% even when system volume is lowered or muted.
+"""
+
+import logging
+import os
+import signal
+import sys
+
+from gi.repository import Gio, GLib
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[pulse-role-volume-sync] %(levelname)s: %(message)s",
+)
+log = logging.getLogger("pulse-role-volume-sync")
+
+MULTIMEDIA_ENTRY = "sink-input-by-media-role:multimedia"
+CORE_PATH = "/org/pulseaudio/core1"
+CORE_IFACE = "org.PulseAudio.Core1"
+SR_PATH = "/org/pulseaudio/stream_restore1"
+SR_IFACE = "org.PulseAudio.Ext.StreamRestore1"
+ENTRY_IFACE = "org.PulseAudio.Ext.StreamRestore1.RestoreEntry"
+STREAM_IFACE = "org.PulseAudio.Core1.Stream"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+
+
+def is_managed_playback_entry(name: str) -> bool:
+    """Return True for non-role playback stream-restore entries that should
+    follow Lomiri's multimedia volume (skip native role entries & sources)."""
+    if not name:
+        return False
+    if name.startswith("sink-input-by-media-role:"):
+        return False
+    if name.startswith("source-output-"):
+        return False
+    return True
+
+
+def decode_prop(prop_map, key: str) -> str:
+    raw = prop_map.get(key)
+    if not raw:
+        return ""
+    if isinstance(raw, (bytes, bytearray)):
+        return raw.rstrip(b"\x00").decode("utf-8", "ignore")
+    if isinstance(raw, (list, tuple)):
+        return bytes(raw).rstrip(b"\x00").decode("utf-8", "ignore")
+    return str(raw)
+
+
+class PulseRoleVolumeSync:
+    def __init__(self):
+        self.conn = None
+        self.sub_ids = []
+        self.mm_path = None
+        self.mm_vol = None
+        self.mm_mute = False
+        self.last_synced = None
+        self.ever_connected = False
+        self.sock_path = os.path.join(
+            os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+            "pulse",
+            "dbus-socket",
+        )
+
+    def ensure_connected(self) -> bool:
+        if self.conn is not None and not self.conn.is_closed():
+            return True
+        self._cleanup_conn()
+        if not os.path.exists(self.sock_path):
+            return False
+        try:
+            addr = f"unix:path={self.sock_path}"
+            conn = Gio.DBusConnection.new_for_address_sync(
+                addr,
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT,
+                None,
+                None,
+            )
+            conn.connect("closed", self._on_closed)
+            self.conn = conn
+            self._setup_listeners()
+            self.ever_connected = True
+            log.info("Connected to PulseAudio D-Bus at %s", self.sock_path)
+            self.sync_all_entries(force=True)
+            return True
+        except Exception as exc:
+            if self.ever_connected:
+                log.warning("Failed to connect to PulseAudio D-Bus: %s", exc)
+            else:
+                log.debug("Waiting for PulseAudio D-Bus: %s", exc)
+            self._cleanup_conn()
+            return False
+
+    def _cleanup_conn(self):
+        if self.conn is not None:
+            for sid in self.sub_ids:
+                try:
+                    self.conn.signal_unsubscribe(sid)
+                except Exception:
+                    pass
+        self.sub_ids.clear()
+        self.conn = None
+        self.mm_path = None
+
+    def _on_closed(self, _conn, _remote_vanished, _err):
+        log.info("PulseAudio D-Bus connection closed; waiting for reconnect")
+        self._cleanup_conn()
+
+    def _call(self, path, iface, method, variant=None):
+        return self.conn.call_sync(
+            None,
+            path,
+            iface,
+            method,
+            variant,
+            None,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            2000,
+            None,
+        )
+
+    def _listen_signal(self, sig_name: str, objects=None):
+        objs = objects if objects is not None else []
+        self._call(
+            CORE_PATH,
+            CORE_IFACE,
+            "ListenForSignal",
+            GLib.Variant("(sao)", (sig_name, objs)),
+        )
+
+    def _refresh_multimedia_entry(self) -> bool:
+        try:
+            res = self._call(
+                SR_PATH,
+                SR_IFACE,
+                "GetEntryByName",
+                GLib.Variant("(s)", (MULTIMEDIA_ENTRY,)),
+            )
+            path = res.unpack()[0]
+        except Exception:
+            # Ensure multimedia entry exists if PulseAudio hasn't created it yet
+            return False
+
+        props = self._call(
+            path,
+            PROPS_IFACE,
+            "GetAll",
+            GLib.Variant("(s)", (ENTRY_IFACE,)),
+        ).unpack()[0]
+        self.mm_path = path
+        self.mm_vol = props.get("Volume")
+        self.mm_mute = bool(props.get("Mute", False))
+        return self.mm_vol is not None and len(self.mm_vol) > 0
+
+    def _setup_listeners(self):
+        self._refresh_multimedia_entry()
+        mm_objs = [self.mm_path] if self.mm_path else []
+        self._listen_signal(f"{ENTRY_IFACE}.VolumeUpdated", mm_objs)
+        self._listen_signal(f"{ENTRY_IFACE}.MuteUpdated", mm_objs)
+        self._listen_signal(f"{SR_IFACE}.NewEntry", [])
+        self._listen_signal(f"{CORE_IFACE}.NewPlaybackStream", [])
+
+        self.sub_ids.append(
+            self.conn.signal_subscribe(
+                None, ENTRY_IFACE, "VolumeUpdated", None, None,
+                Gio.DBusSignalFlags.NONE, self._on_volume_updated,
+            )
+        )
+        self.sub_ids.append(
+            self.conn.signal_subscribe(
+                None, ENTRY_IFACE, "MuteUpdated", None, None,
+                Gio.DBusSignalFlags.NONE, self._on_mute_updated,
+            )
+        )
+        self.sub_ids.append(
+            self.conn.signal_subscribe(
+                None, SR_IFACE, "NewEntry", SR_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_new_entry,
+            )
+        )
+        self.sub_ids.append(
+            self.conn.signal_subscribe(
+                None, CORE_IFACE, "NewPlaybackStream", CORE_PATH, None,
+                Gio.DBusSignalFlags.NONE, self._on_new_playback_stream,
+            )
+        )
+
+    def _apply_to_entry_name(self, name: str):
+        if not self.conn or self.mm_vol is None or not len(self.mm_vol):
+            return
+        if not is_managed_playback_entry(name):
+            return
+        try:
+            self._call(
+                SR_PATH,
+                SR_IFACE,
+                "AddEntry",
+                GLib.Variant("(ssa(uu)bb)", (name, "", self.mm_vol, self.mm_mute, True)),
+            )
+            log.debug("Synced %s -> vol=%s mute=%s", name, self.mm_vol, self.mm_mute)
+        except Exception as exc:
+            log.warning("Failed to sync entry %s: %s", name, exc)
+
+    def sync_all_entries(self, force: bool = False):
+        if not self.conn or not self._refresh_multimedia_entry():
+            return
+        state = (tuple(self.mm_vol), self.mm_mute)
+        if not force and state == self.last_synced:
+            return
+        self.last_synced = state
+        try:
+            entries = self._call(
+                SR_PATH,
+                PROPS_IFACE,
+                "Get",
+                GLib.Variant("(ss)", (SR_IFACE, "Entries")),
+            ).unpack()[0]
+        except Exception as exc:
+            log.warning("Failed to list stream-restore entries: %s", exc)
+            return
+
+        synced = []
+        for path in entries:
+            try:
+                name = self._call(
+                    path,
+                    PROPS_IFACE,
+                    "Get",
+                    GLib.Variant("(ss)", (ENTRY_IFACE, "Name")),
+                ).unpack()[0]
+            except Exception:
+                continue
+            if is_managed_playback_entry(name):
+                self._apply_to_entry_name(name)
+                synced.append(name)
+        if synced:
+            log.info(
+                "Synced %d app entries (%s) -> vol=%s mute=%s",
+                len(synced), ", ".join(synced), self.mm_vol, self.mm_mute,
+            )
+
+    def _on_volume_updated(self, _conn, _sender, obj_path, _iface, _sig, params):
+        if self.mm_path and obj_path != self.mm_path:
+            return
+        vol = params.unpack()[0]
+        if not vol:
+            return
+        self.mm_vol = vol
+        self.sync_all_entries()
+
+    def _on_mute_updated(self, _conn, _sender, obj_path, _iface, _sig, params):
+        if self.mm_path and obj_path != self.mm_path:
+            return
+        self.mm_mute = bool(params.unpack()[0])
+        self.sync_all_entries()
+
+    def _on_new_entry(self, _conn, _sender, _obj_path, _iface, _sig, params):
+        entry_path = params.unpack()[0]
+        try:
+            name = self._call(
+                entry_path,
+                PROPS_IFACE,
+                "Get",
+                GLib.Variant("(ss)", (ENTRY_IFACE, "Name")),
+            ).unpack()[0]
+        except Exception:
+            return
+        if name == MULTIMEDIA_ENTRY:
+            self._cleanup_conn()
+            self.ensure_connected()
+            return
+        if is_managed_playback_entry(name):
+            if self.mm_vol is None:
+                self._refresh_multimedia_entry()
+            self._apply_to_entry_name(name)
+
+    def _on_new_playback_stream(self, _conn, _sender, _obj_path, _iface, _sig, params):
+        stream_path = params.unpack()[0]
+        try:
+            props = self._call(
+                stream_path,
+                PROPS_IFACE,
+                "Get",
+                GLib.Variant("(ss)", (STREAM_IFACE, "PropertyList")),
+            ).unpack()[0]
+        except Exception:
+            return
+        role = decode_prop(props, "media.role")
+        sr_id = decode_prop(props, "module-stream-restore.id")
+        if role in ("", "multimedia") and sr_id and is_managed_playback_entry(sr_id):
+            if self.mm_vol is None:
+                self._refresh_multimedia_entry()
+            self._apply_to_entry_name(sr_id)
+            # Also directly apply to the live stream in case PulseAudio created
+            # it with an explicit initial volume that skipped restore.
+            if self.mm_vol:
+                try:
+                    cur_vol = self._call(
+                        stream_path,
+                        PROPS_IFACE,
+                        "Get",
+                        GLib.Variant("(ss)", (STREAM_IFACE, "Volume")),
+                    ).unpack()[0]
+                    n_ch = max(1, len(cur_vol))
+                    target_val = self.mm_vol[0][1]
+                    self._call(
+                        stream_path,
+                        PROPS_IFACE,
+                        "Set",
+                        GLib.Variant(
+                            "(ssv)",
+                            (STREAM_IFACE, "Volume", GLib.Variant("au", [target_val] * n_ch)),
+                        ),
+                    )
+                except Exception:
+                    pass
+
+    def run(self):
+        loop = GLib.MainLoop()
+
+        def _poll():
+            if self.conn is None or self.conn.is_closed():
+                self.ensure_connected()
+            return True
+
+        self.ensure_connected()
+        GLib.timeout_add_seconds(2, _poll)
+
+        def _sig_handler(_signum, _frame):
+            loop.quit()
+
+        signal.signal(signal.SIGINT, _sig_handler)
+        signal.signal(signal.SIGTERM, _sig_handler)
+        loop.run()
+
+
+if __name__ == "__main__":
+    PulseRoleVolumeSync().run()
