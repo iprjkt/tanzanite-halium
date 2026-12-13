@@ -40,8 +40,9 @@ Item {
 
     property real minimizedPanelHeight: units.gu(3)
     property real expandedPanelHeight: units.gu(7)
-    // Safe horizontal inset so top-left/top-right status bar buttons clear OLED rounded corners
-    readonly property real cornerInset: units.gu(2.5)
+    // Safe horizontal insets so top-left/top-right status bar buttons clear OLED rounded corners
+    readonly property real cornerInsetLeft: units.gu(2.5)
+    readonly property real cornerInsetRight: units.gu(2.5) + 5
     property real menuWidth: partialWidth ? units.gu(40) : width
     property alias applicationMenuContentX: __applicationMenus.menuContentX
 
@@ -214,8 +215,8 @@ Item {
             Row {
                 anchors {
                     fill: parent
-                    leftMargin: root.cornerInset
-                    rightMargin: root.cornerInset
+                    leftMargin: root.cornerInsetLeft
+                    rightMargin: root.cornerInsetRight
                 }
                 spacing: units.gu(2)
 
@@ -295,8 +296,8 @@ Item {
             x: menuContentX
             model: registeredMenuModel.model
             width: root.menuWidth
-            overFlowWidth: width - root.cornerInset
-            barLeftMargin: root.cornerInset
+            overFlowWidth: width - root.cornerInsetLeft
+            barLeftMargin: root.cornerInsetLeft
             minimizedPanelHeight: root.minimizedPanelHeight
             expandedPanelHeight: root.expandedPanelHeight
             openedHeight: root.height
@@ -371,7 +372,7 @@ Item {
             id: panelTitleHolder
             anchors {
                 left: parent.left
-                leftMargin: root.cornerInset
+                leftMargin: root.cornerInsetLeft
                 right: __indicators.left
                 rightMargin: units.gu(1)
             }
@@ -428,9 +429,9 @@ Item {
             minimizedPanelHeight: root.minimizedPanelHeight
             expandedPanelHeight: root.expandedPanelHeight
             openedHeight: root.height
-            barRightMargin: root.cornerInset
+            barRightMargin: root.cornerInsetRight
 
-            overFlowWidth: width - appMenuClear - root.cornerInset
+            overFlowWidth: width - appMenuClear - root.cornerInsetRight
             enableHint: !callHint.active && !fullscreenMode
             showOnClick: !callHint.visible
             panelColor: panelAreaBackground.color
