@@ -37,7 +37,7 @@ Halium 12 / Ubuntu Touch 24.04 (Noble Numbat) dual-boot port with a classic PC *
 | **Halium Version** | `12` |
 | **Target OS** | Ubuntu Touch Noble (24.04 LTS) |
 | **Kernel Source** | [iprjkt/evernight-gki](https://github.com/iprjkt/evernight-gki) (`EvernightKernel-2.0-Unified`, GKI Linux 5.10 + built-in ReSukiSU & SUSFS v2.3.0) |
-| **Dual-Boot Mode** | Embedded GNU GRUB 2 framebuffer boot menu on Slot A (0-reboot switch between Ubuntu Touch, HyperOS, and OrangeFox) |
+| **Dual-Boot Mode** | Embedded GNU GRUB 2 framebuffer boot menu on the active A/B slot (0-reboot switch between Ubuntu Touch, HyperOS, and OrangeFox) |
 
 ---
 
@@ -98,9 +98,9 @@ Simple step-by-step guides:
 
 Quick overview (clean flash):
 1. Download the release files from [GitHub Releases](https://github.com/iprjkt/tanzanite-halium/releases/latest).
-2. Boot into OrangeFox/TWRP and make sure **Slot A** is active.
+2. Boot into OrangeFox/TWRP.
 3. Flash `Format-Data-Ext4-Tanzanite.zip`, then **Reboot > Recovery**.
-4. Flash `tanzanite-ut24.04-halium12-v2.0.0-*.zip`, then **Reboot System**.
+4. Flash `tanzanite-ut24.04-halium12-v2.0.*.zip`, then **Reboot System**.
 5. **Switch OS anytime**: simply reboot and pick **Ubuntu Touch 24.04 (Noble)**, **Android (HyperOS)**, or **OrangeFox Recovery** in the **GNU GRUB 2** boot menu using **Vol+ / Vol-** and **Power**.
 
 ---
