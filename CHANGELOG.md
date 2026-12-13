@@ -9,6 +9,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 Artifacts are named `tanzanite-ut<UT>-halium<H>-v<version>-<date>-<commit>.zip`. Only the newest
 artifact is linked from the README; older ones remain under their release tags.
 
+## [2.0.3] - 2026-12-14
+
+Desktop/UX polish, Maliit OSK overhaul, browser audio/input fixes, OLED rounded-corner safe insets, and clean-install installer reliability release.
+
+### Added
+
+- **Floating draggable landscape Maliit OSK with static GPU backdrop blur**:
+  - `overlay/system/usr/share/maliit/plugins/lomiri-keyboard/Keyboard.qml`: Gboard-style floating keyboard in landscape with drag handle pill (double-tap to recenter), dock/float toggle, hide button, and click-through outside the keyboard area.
+  - `overlay/system/usr/share/lomiri/Shell.qml` & `Components/InputMethod.qml`: One-shot half-res static `ShaderEffectSource` + `FastBlur` behind the OSK with rounded `OpacityMask` corners in floating mode (zero continuous blur overhead).
+  - `overlay/system/usr/local/lib/libmaliit_floating_area.so` (`maliit-server.service.d/10-floating-area.conf`): `LD_PRELOAD` shim reporting an empty `keyboardRectangle` to client apps in floating mode so Terminal and Qt apps are not squished vertically.
+- **Maliit XIM bridge for XWayland apps (`maliit-xim-bridge`)**:
+  - Connects Firefox, Chromium, and Telegram Web text fields to `maliit-server` with XInput2 focus recovery, lazy attach to running `Xwayland` (prevents premature socket activation at boot), and negative X11 window coordinate clamping in landscape.
+- **Firefox XWayland/HiDPI & SwComposite performance config**:
+  - `overlay/system/etc/firefox/policies/policies.json` & `overlay/system/etc/profile.d/zz-firefox-xwayland.sh`: Tuned `devPixelsPerPx` (`1.65`) and software WebRender/Telegram Web CPU optimizations.
+- **PulseAudio media-role volume/mute sync (`pulse-role-volume-sync`)**:
+  - Real-time P2P D-Bus daemon syncing Lomiri `multimedia` volume and mute state to Firefox (`cubeb-output-v1`) and Chromium playback streams.
+- **OLED rounded-corner safe insets for Lomiri Panel and Setup Wizard**:
+  - `Panel/Panel.qml` & `Panel/PanelMenu.qml`: Safe horizontal insets (`2.5gu` left, `2.5gu + 5px` right) so top window controls and status bar indicators clear the curved OLED corners.
+  - `Wizard/Page.qml`: Safe top-right status bar inset plus taller bottom `Back`/`Next` button bar (`6gu`) with horizontal (`4gu`) and bottom (`2.5gu`) safe-area insets.
+
+### Fixed
+
+- **Maliit OSK hidden/unresponsive in Desktop (Windowed) Mode**:
+  - `OrientedShell.qml`: Stopped forcing `com.lomiri.keyboard.maliit disable-height=true` in desktop scenario.
+- **Recovery installer Clean Install vs Direct Update prompt and `/home/phablet` provisioning**:
+  - Removed timeout countdown from the Volume UP (Clean Install) / Volume DOWN (Direct Update) prompt and added full `/data/user-data` (`/home/phablet`) wipe on Clean Install.
+  - Stopped creating empty `/data/user-data` / `/data/system-data` after wipe and pre-populated `/data/user-data/phablet` (`32011:32011`, mode `750`) directly from `/data/ubuntu/home` so Clean Install boots directly into Setup Wizard without LightDM lockscreen password failure.
+
+---
+
 ## [2.0.2] - 2026-12-06
 
 Kernel filesystem expansion release (`5.10.269-EvernightKernel-2.0-Unified`).
