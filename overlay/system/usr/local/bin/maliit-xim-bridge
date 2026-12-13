@@ -976,19 +976,14 @@ class XimBridgeServer:
             return
         if attr.width <= 100 or attr.height <= 100:
             return
-        scr = libX11.XDefaultScreen(self.dpy)
-        sw = libX11.XDisplayWidth(self.dpy, scr)
-        sh = libX11.XDisplayHeight(self.dpy, scr)
-        max_x = max(0, sw - attr.width)
-        max_y = max(0, sh - attr.height)
-        nx = max(0, min(attr.x, max_x))
-        ny = max(0, min(attr.y, max_y))
+        nx = 0 if attr.x < 0 else attr.x
+        ny = 0 if attr.y < 0 else attr.y
         if nx != attr.x or ny != attr.y:
             libX11.XMoveWindow(self.dpy, win, nx, ny)
             libX11.XFlush(self.dpy)
             log.info(
-                "Clamped X11 window 0x%x (%dx%d) from (%d,%d) -> (%d,%d) inside %dx%d",
-                win, attr.width, attr.height, attr.x, attr.y, nx, ny, sw, sh,
+                "Clamped negative X11 window 0x%x (%dx%d) from (%d,%d) -> (%d,%d)",
+                win, attr.width, attr.height, attr.x, attr.y, nx, ny,
             )
 
     def _clamp_all_windows(self):
