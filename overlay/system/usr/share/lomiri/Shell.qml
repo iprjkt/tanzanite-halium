@@ -340,7 +340,7 @@ StyledItem {
 
             applicationManager: ApplicationManager
             topLevelSurfaceList: shell.topLevelSurfaceList
-            inputMethodRect: inputMethod.visibleRect
+            inputMethodRect: inputMethod.isFloatingRect ? Qt.rect(0, 0, 0, 0) : inputMethod.visibleRect
             rightEdgePushProgress: rightEdgeBarrier.progress
             availableDesktopArea: availableDesktopAreaItem
             launcherLeftMargin: launcher.visibleWidth
@@ -463,7 +463,7 @@ StyledItem {
             background: wallpaperResolver.resolvedImage
             backgroundSourceSize: shell.largestScreenDimension
             hasCustomBackground: wallpaperResolver.hasCustomBackground
-            inputMethodRect: inputMethod.visibleRect
+            inputMethodRect: inputMethod.isFloatingRect ? Qt.rect(0, 0, 0, 0) : inputMethod.visibleRect
             hasKeyboard: shell.hasKeyboard
             allowFingerprint: !dialogs.hasActiveDialog &&
                               !notifications.topmostIsFullscreen &&
