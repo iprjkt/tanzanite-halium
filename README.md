@@ -126,8 +126,9 @@ Quick overview (clean flash):
 
 ## Attribution & Credits
 
-- Port maintainer and dual-boot ecosystem: [iprjkt](https://github.com/iprjkt)
-- Audio DSP configuration, 48kHz policy pinning, Aurisys SMARTPA playback fix, vendor_dlkm module auditing, and hardware validation scripts adapted from work by [itswill00](https://github.com/itswill00/tanzanite-ubuntu-touch), used under the Apache-2.0 license.
+- Port maintainer and dual-boot ecosystem: [iprjkt](https://github.com/iprjkt) (Telegram: [@anotherside551](https://t.me/anotherside551))
+- Audio DSP configuration, 48kHz policy pinning, Aurisys SMARTPA playback fix, vendor_dlkm module auditing, hardware validation scripts, and bug fixes adapted from work by [itswill00](https://github.com/itswill00/tanzanite-ubuntu-touch) (Telegram: [@noticesa](https://t.me/noticesa)), used under the Apache-2.0 license.
+- Full contributor, tester, helper, and Halium 12 maintainer acknowledgments: see [`CREDITS.md`](CREDITS.md).
 
 ---
 
